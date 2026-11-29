@@ -89,12 +89,30 @@ workflow_attest() {
     local step=$1 instruction=$2
     [[ "$(workflow_status "$step")" != succeeded ]] || return 0
     printf '\nContrôle technicien requis : %s\n' "$instruction"
+    if [[ "$step" == fail2ban ]]; then
+        record_manual_step "$step"
+        return
+    fi
     read -r -p "Réalisez ce contrôle maintenant, puis appuyez sur Entrée pour le consigner. " _ || die "Lecture interrompue."
     record_manual_step "$step"
 }
 
+workflow_show_ssh_test_commands() {
+    local port=$1 admin ip
+    local -a admins
+    ip=$(jq -r '.preparation.ip_address' "$STATE_FILE")
+    mapfile -t admins < <(jq -r '.preparation.authorized_admins[]' "$STATE_FILE")
+    printf '\nDepuis le poste d’administration, préparez puis déployez une clé ED25519 :\n'
+    printf '  ssh-keygen -t ed25519 -a 100\n'
+    for admin in "${admins[@]}"; do
+        printf '  ssh-copy-id -i ~/.ssh/id_ed25519.pub %s@%s\n' "$admin" "$ip"
+    done
+    printf 'Ouvrez ensuite une nouvelle session de test sur le port %s :\n' "$port"
+    for admin in "${admins[@]}"; do printf '  ssh -p %s %s@%s\n' "$port" "$admin" "$ip"; done
+}
+
 run_installation_workflow() {
-    local session_id=$1 boot_id_before current_boot
+    local session_id=$1 boot_id_before current_boot ssh_port
     printf '\n=== Assistant CotCod Setup Essentiel ===\n'
     printf 'L’assistant conserve sa progression. Après un redémarrage demandé, relancez simplement : sudo ./cotcod-installer.sh\n\n'
     preflight
@@ -143,17 +161,21 @@ run_installation_workflow() {
 
     if [[ "$(workflow_status ssh)" != succeeded ]]; then
         if [[ "$(jq -r '.steps.ssh.initial_configuration // ""' "$STATE_FILE")" != succeeded ]]; then ssh_initial_configure "$session_id"; fi
-        workflow_attest ssh_key_test "Ouvrez une nouvelle session SSH sur le port 22 avec une clé ED25519."
+        workflow_show_ssh_test_commands 22
+        workflow_attest ssh_key_test "Validez une nouvelle connexion SSH sur le port 22 avec la clé ED25519. Gardez cette session ouverte."
         if [[ "$(jq -r '.steps.ssh.hardening // "not_started"' "$STATE_FILE")" != succeeded ]]; then ssh_harden "$session_id"; fi
-        workflow_attest ssh_password_test "Confirmez une nouvelle connexion par clé après désactivation des mots de passe."
+        workflow_attest ssh_password_test "Validez une nouvelle connexion par clé sur le port 22 après désactivation des mots de passe. Gardez cette session ouverte."
         if [[ "$(jq -r '.steps.ssh.port_change // "not_started"' "$STATE_FILE")" != succeeded ]]; then ssh_change_port "$session_id"; fi
-        workflow_attest ssh "Ouvrez une nouvelle session SSH par clé sur le port personnalisé."
+        ssh_port=$(jq -r '.steps.ssh.port' "$STATE_FILE")
+        workflow_show_ssh_test_commands "$ssh_port"
+        workflow_attest ssh "Validez une nouvelle connexion SSH par clé sur le port personnalisé. Gardez cette session ouverte."
     fi
     if [[ "$(workflow_status mfa)" != succeeded ]]; then
-        if [[ "$(workflow_status mfa)" == not_started ]]; then mfa_configure "$session_id"; fi
+        mfa_configure "$session_id"
         workflow_attest mfa "Testez une nouvelle connexion avec clé ED25519 et code TOTP."
     fi
-    if [[ "$(workflow_status firewall)" != succeeded || "$(workflow_status apparmor)" != succeeded ]]; then
+    if [[ "$(workflow_status firewall)" != succeeded || "$(workflow_status fail2ban)" != succeeded \
+        || "$(workflow_status sysctl)" != succeeded || "$(workflow_status apparmor)" != succeeded ]]; then
         protection_configure "$session_id"
     fi
     workflow_attest firewall "Vérifiez qu’une nouvelle connexion SSH reste possible après activation du pare-feu."

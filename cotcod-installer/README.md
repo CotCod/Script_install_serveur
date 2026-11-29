@@ -17,8 +17,14 @@ sudo ./cotcod-installer.sh
 L’assistant collecte les informations, affiche les valeurs détectées et guide
 les étapes dans l’ordre. Il s’arrête aux contrôles qui nécessitent une action du
 technicien : vérification des services, partitionnement, tests réseau et SSH,
-scan externe, test Fail2Ban et redémarrages. Il demande une confirmation et une
-note de preuve pour ces contrôles.
+scan externe, test Fail2Ban et redémarrages. Pour SSH, l’assistant affiche les
+commandes de création/déploiement de clé et attend que chaque nouvelle connexion
+soit vérifiée avant de désactiver le mot de passe ou changer le port. Le test
+MFA impose ensuite clé ED25519 et TOTP sans réutiliser l’authentification PAM
+par mot de passe Unix. Le test
+Fail2Ban demande cinq échecs depuis un poste externe, vérifie le bannissement,
+puis débannit l’adresse et confirme son retrait. Les protections sont appliquées
+après la validation du MFA, conformément à l’ordre du protocole.
 
 La vérification du média ISO et la validation du statut Stable/LTS sont aussi
 consignées au début du parcours. Le script propose le manifeste officiel selon

@@ -10,7 +10,7 @@ write_config_file() {
 }
 
 protection_configure() {
-    local session_id=$1 ssh_port sshd_config fail2ban_config sysctl_config ufw_status protection_step boot_id
+    local session_id=$1 ssh_port sshd_config fail2ban_config sysctl_config ufw_status protection_step boot_id protection_status
     local ssh_ports ssh_port_count
 
     state_require_confirmed preparation
@@ -21,9 +21,12 @@ protection_configure() {
     [[ "$(jq -r '.steps.mfa.status // ""' "$STATE_FILE")" == succeeded ]] \
         || die "Validez d'abord l'authentification MFA (chapitre 9)."
     for protection_step in firewall fail2ban sysctl apparmor; do
-        [[ "$(jq -r --arg step "$protection_step" '.steps[$step].status // "not_started"' "$STATE_FILE")" == not_started ]] \
-            || die "L'étape '$protection_step' a déjà commencé; vérifiez l'état et les sauvegardes avant reprise."
+        protection_status=$(jq -r --arg step "$protection_step" '.steps[$step].status // "not_started"' "$STATE_FILE")
+        [[ "$protection_status" == not_started || "$protection_status" == in_progress || "$protection_status" == failed || "$protection_status" == succeeded ]] \
+            || die "État inconnu pour l'étape '$protection_step' : $protection_status."
     done
+    [[ "$(jq -r '[.steps.firewall.status,.steps.fail2ban.status,.steps.sysctl.status,.steps.apparmor.status] | all(. == "succeeded")' "$STATE_FILE")" != true ]] \
+        || die "Toutes les protections CotCod sont déjà configurées."
 
     require_command sshd
     require_command ufw
@@ -40,7 +43,7 @@ protection_configure() {
     [[ "$ssh_port" =~ ^[0-9]+$ ]] && ((ssh_port >= 49152 && ssh_port <= 65535)) \
         || die "Le port SSH actif doit être compris entre 49152 et 65535."
 
-    printf 'Cette étape configure UFW, Fail2Ban, sysctl et AppArmor.\n'
+    printf 'Cette étape applique ou reprend uniquement les protections inachevées : UFW, Fail2Ban, sysctl et AppArmor.\n'
     printf 'Port SSH détecté : %s/tcp. Gardez la session SSH actuelle ouverte et vérifiez un accès de secours console.\n' "$ssh_port"
     confirm_yes_no "Appliquer UFW, Fail2Ban, sysctl et AppArmor maintenant ?" || die "Configuration des protections annulée."
 
@@ -53,50 +56,65 @@ protection_configure() {
     backup_file /etc/sysctl.d/99-cotcod.conf "$backup_dir"
     backup_file /etc/apparmor.d "$backup_dir"
 
-    state_set_status firewall in_progress
-    if grep -q '^IPV6=' /etc/default/ufw; then
-        sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw
+    if [[ "$(jq -r '.steps.firewall.status // "not_started"' "$STATE_FILE")" != succeeded ]]; then
+        state_set_status firewall in_progress
+        if grep -q '^IPV6=' /etc/default/ufw; then
+            sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw
+        else
+            printf '\nIPV6=yes\n' >> /etc/default/ufw
+        fi
+        ufw --force reset
+        ufw default deny incoming
+        ufw default allow outgoing
+        ufw allow "$ssh_port/tcp" comment 'CotCod - SSH Administration'
+        ufw --force enable
+        systemctl enable ufw
+        ufw_status=$(ufw status verbose)
+        [[ "$ufw_status" == *"Status: active"* && "$ufw_status" == *"deny (incoming)"* && "$ufw_status" == *"allow (outgoing)"* ]] \
+            || { state_set_status firewall failed; die "La vérification UFW a échoué."; }
+        state_set_status firewall succeeded
+        state_update '.report.firewall = {solution:"UFW", status:$status, ssh_port:$port, ipv6:true, configured_at:$now}' \
+            --arg status "$ufw_status" --arg port "$ssh_port"
     else
-        printf '\nIPV6=yes\n' >> /etc/default/ufw
+        log "UFW est déjà validé; sa configuration ne sera pas réinitialisée pendant cette reprise."
     fi
-    ufw --force reset
-    ufw default deny incoming
-    ufw default allow outgoing
-    ufw allow "$ssh_port/tcp" comment 'CotCod - SSH Administration'
-    ufw --force enable
-    systemctl enable ufw
-    ufw_status=$(ufw status verbose)
-    [[ "$ufw_status" == *"Status: active"* && "$ufw_status" == *"deny (incoming)"* && "$ufw_status" == *"allow (outgoing)"* ]] \
-        || { state_set_status firewall failed; die "La vérification UFW a échoué."; }
-    state_set_status firewall succeeded
-    state_update '.report.firewall = {solution:"UFW", status:$status, ssh_port:$port, ipv6:true, configured_at:$now}' \
-        --arg status "$ufw_status" --arg port "$ssh_port"
 
-    state_set_status fail2ban in_progress
-    fail2ban_config='[DEFAULT]
-ignoreip = 127.0.0.1/8 ::1
-bantime = 1h
-findtime = 10m
-maxretry = 5
-backend = systemd
+    if [[ "$(jq -r '.steps.fail2ban.status // "not_started"' "$STATE_FILE")" != succeeded ]]; then
+        state_set_status fail2ban in_progress
+        fail2ban_config='[DEFAULT]
+    ignoreip = 127.0.0.1/8 ::1
+    bantime = 1h
+    findtime = 10m
+    maxretry = 5
+    backend = systemd
 
-[sshd]
-enabled = true
+    [sshd]
+    enabled = true
 port = SSH_PORT
 logpath = %(sshd_log)s'
-    fail2ban_config=${fail2ban_config//SSH_PORT/$ssh_port}
-    write_config_file /etc/fail2ban/jail.d/99-cotcod.conf "$fail2ban_config"
-    if fail2ban-client -t && systemctl enable --now fail2ban && fail2ban-client status sshd >/dev/null; then
-        state_set_status fail2ban succeeded
-        state_update '.report.fail2ban = {version:$version, config:"/etc/fail2ban/jail.d/99-cotcod.conf", bantime:"1h", findtime:"10m", maxretry:5, ssh_port:$port, jail:"sshd", configured_at:$now}' \
-            --arg version "$(fail2ban-client --version 2>/dev/null | head -n1)" --arg port "$ssh_port"
+        fail2ban_config=${fail2ban_config//SSH_PORT/$ssh_port}
+        write_config_file /etc/fail2ban/jail.d/99-cotcod.conf "$fail2ban_config"
+        if fail2ban-client -t && systemctl enable fail2ban && systemctl restart fail2ban \
+            && systemctl is-active --quiet fail2ban && fail2ban-client status | grep -Eq 'Jail list:.*(^|[,[:space:]])sshd([,[:space:]]|$)' \
+            && fail2ban-client status sshd >/dev/null \
+            && [[ "$(fail2ban-client get sshd maxretry 2>/dev/null)" == 5 ]] \
+            && [[ "$(fail2ban-client get sshd findtime 2>/dev/null)" == 600 ]] \
+            && [[ "$(fail2ban-client get sshd bantime 2>/dev/null)" == 3600 ]] \
+            && [[ "$(fail2ban-client get sshd port 2>/dev/null)" == *"$ssh_port"* ]]; then
+            state_set_status fail2ban succeeded
+            state_update '.report.fail2ban = {version:$version, config:"/etc/fail2ban/jail.d/99-cotcod.conf", bantime:"1h", findtime:"10m", maxretry:5, ssh_port:$port, jail:"sshd", configured_at:$now}' \
+                --arg version "$(fail2ban-client --version 2>/dev/null | head -n1)" --arg port "$ssh_port"
+        else
+            state_set_status fail2ban failed
+            die "Fail2Ban n'a pas passé ses contrôles; le reste des protections n'a pas été appliqué."
+        fi
     else
-        state_set_status fail2ban failed
-        die "Fail2Ban n'a pas passé ses contrôles; le reste des protections n'a pas été appliqué."
+        log "Fail2Ban est déjà validé; sa configuration ne sera pas réinitialisée pendant cette reprise."
     fi
 
-    state_set_status sysctl in_progress
-    sysctl_config=$(cat <<'EOF'
+    if [[ "$(jq -r '.steps.sysctl.status // "not_started"' "$STATE_FILE")" != succeeded ]]; then
+        state_set_status sysctl in_progress
+        sysctl_config=$(cat <<'EOF'
 ##############################################################
 # Configuration Sysctl CotCod - Setup Essentiel
 ##############################################################
@@ -132,26 +150,29 @@ kernel.unprivileged_bpf_disabled = 1
 kernel.dmesg_restrict = 1
 kernel.kptr_restrict = 2
 EOF
-)
-    write_config_file /etc/sysctl.d/99-cotcod.conf "$sysctl_config"
-    if sysctl --system; then
-        state_set_status sysctl succeeded
-        state_update '.report.sysctl = {file:"/etc/sysctl.d/99-cotcod.conf", values:$values, configured_at:$now}' \
-            --arg values "$sysctl_config"
-    else
-        state_set_status sysctl failed
-        die "Le chargement de sysctl a échoué; vérifiez les paramètres appliqués."
+    )
+        write_config_file /etc/sysctl.d/99-cotcod.conf "$sysctl_config"
+        if sysctl --system; then
+            state_set_status sysctl succeeded
+            state_update '.report.sysctl = {file:"/etc/sysctl.d/99-cotcod.conf", values:$values, configured_at:$now}' \
+                --arg values "$sysctl_config"
+        else
+            state_set_status sysctl failed
+            die "Le chargement de sysctl a échoué; vérifiez les paramètres appliqués."
+        fi
     fi
 
-    state_set_status apparmor in_progress
-    if systemctl enable --now apparmor && aa-enforce /etc/apparmor.d/* && aa-status >/dev/null; then
-        state_set_status apparmor succeeded
-        state_update '.report.apparmor = {version:$version, service:"active", status:$status, ssh_profile:(($status|contains("/usr/sbin/sshd"))), configured_at:$now}' \
-            --arg version "$(dpkg-query -W -f='${Version}' apparmor 2>/dev/null || printf unknown)" \
-            --arg status "$(aa-status 2>&1)"
-    else
-        state_set_status apparmor failed
-        die "AppArmor n'a pas passé ses contrôles."
+    if [[ "$(jq -r '.steps.apparmor.status // "not_started"' "$STATE_FILE")" != succeeded ]]; then
+        state_set_status apparmor in_progress
+        if systemctl enable --now apparmor && aa-enforce /etc/apparmor.d/* && aa-status >/dev/null; then
+            state_set_status apparmor succeeded
+            state_update '.report.apparmor = {version:$version, service:"active", status:$status, ssh_profile:(($status|contains("/usr/sbin/sshd"))), configured_at:$now}' \
+                --arg version "$(dpkg-query -W -f='${Version}' apparmor 2>/dev/null || printf unknown)" \
+                --arg status "$(aa-status 2>&1)"
+        else
+            state_set_status apparmor failed
+            die "AppArmor n'a pas passé ses contrôles."
+        fi
     fi
 
     log "UFW, Fail2Ban, sysctl et AppArmor configurés."

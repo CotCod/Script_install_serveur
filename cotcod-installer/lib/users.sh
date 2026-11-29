@@ -16,7 +16,7 @@ set_login_parameter() {
 users_apply() {
     local session_id=$1 user pwquality_line pam_tmp group_list created_at
     local first_name last_name first_norm last_norm base expected_id collision_count idx j
-    local corrected_id admin_json name_json
+    local corrected_id admin_json name_json users_status configured_status
     local -a admins display_names bases first_norms last_norms
 
     state_require_confirmed preparation
@@ -24,8 +24,16 @@ users_apply() {
         || die "Terminez d'abord l'installation initiale (chapitre 4)."
     [[ "$(jq -r '.steps.network.status // ""' "$STATE_FILE")" == succeeded ]] \
         || die "Validez d'abord la configuration réseau (chapitre 6)."
-    [[ "$(jq -r '.steps.users.status // "not_started"' "$STATE_FILE")" == not_started ]] \
-        || die "L'étape comptes a déjà commencé; inspectez l'état et restaurez les sauvegardes avant toute reprise."
+    users_status=$(jq -r '.steps.users.status // "not_started"' "$STATE_FILE")
+    case "$users_status" in
+        succeeded) log "Les comptes administrateurs sont déjà configurés."; return 0 ;;
+        not_started) ;;
+        in_progress|failed)
+            confirm_yes_no "La configuration des comptes a été interrompue. Reprendre les seuls comptes non terminés ?" \
+                || die "Reprise de la configuration des comptes annulée."
+            ;;
+        *) die "État inattendu pour les comptes administrateurs : $users_status." ;;
+    esac
     mapfile -t admins < <(jq -r '.preparation.authorized_admins[]' "$STATE_FILE")
     ((${#admins[@]} > 0)) || die "Aucun administrateur autorisé n'est enregistré."
     require_command iconv
@@ -86,6 +94,13 @@ users_apply() {
 
     local existing_record existing_uid existing_home
     for user in "${admins[@]}"; do
+        configured_status=$(jq -r --arg user "$user" '.steps.users.accounts[$user].status // "not_started"' "$STATE_FILE")
+        if [[ "$configured_status" == succeeded ]]; then
+            getent passwd "$user" >/dev/null || die "L'état indique que $user est configuré, mais le compte est absent."
+            group_list=$(id -nG "$user")
+            [[ " $group_list " == *" sudo "* ]] || die "Le compte $user a perdu son appartenance au groupe sudo."
+            continue
+        fi
         if getent passwd "$user" >/dev/null; then
             awk -F: -v user="$user" '$1 == user {found=1} END {exit !found}' /etc/passwd \
                 || die "Le compte $user est fourni par un annuaire externe, pas par /etc/passwd; les comptes externes ne sont pas modifiés par cet installateur."
@@ -144,6 +159,15 @@ users_apply() {
 
     for idx in "${!admins[@]}"; do
         user=${admins[$idx]}
+        configured_status=$(jq -r --arg user "$user" '.steps.users.accounts[$user].status // "not_started"' "$STATE_FILE")
+        if [[ "$configured_status" == succeeded ]]; then
+            group_list=$(id -nG "$user")
+            state_update '.report.users.accounts[$user] = ((.report.users.accounts[$user] // {}) + {display_name:$display, groups:$groups, home_permissions:$home, account_status:"already_configured"})' \
+                --arg user "$user" --arg display "${display_names[$idx]}" --arg groups "$group_list" \
+                --arg home "$(stat -c '%a' "/home/$user" 2>/dev/null || printf absent)"
+            log "Compte $user déjà configuré; son mot de passe n'est pas redéfini pendant la reprise."
+            continue
+        fi
         if ! getent passwd "$user" >/dev/null; then
             printf 'Création du compte %s.\n' "$user"
             adduser --disabled-password --gecos "${display_names[$idx]}" "$user"
@@ -159,7 +183,7 @@ users_apply() {
         [[ -d "/home/$user" ]] && chmod 750 "/home/$user"
         group_list=$(id -nG "$user")
         [[ " $group_list " == *" sudo "* ]] || { state_set_status users failed; die "Le compte $user n'est pas membre du groupe sudo."; }
-        state_update '.report.users.accounts[$user] = {display_name:$display, groups:$groups, home_permissions:$home, account_created:$created, password_policy:"pwquality minlen=8 upper/lower/digit/special; max age 30d; warning 7d"}' \
+        state_update '.steps.users.accounts[$user] = {status:"succeeded", configured_at:$now} | .report.users.accounts[$user] = {display_name:$display, groups:$groups, home_permissions:$home, account_created:$created, password_policy:"pwquality minlen=8 upper/lower/digit/special; max age 30d; warning 7d"}' \
             --arg user "$user" --arg display "${display_names[$idx]}" --arg groups "$group_list" \
             --arg home "$(stat -c '%a' "/home/$user" 2>/dev/null || printf absent)" \
             --arg created "$created_at"

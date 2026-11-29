@@ -250,6 +250,9 @@ EOF
         || failures+=("Module PAM pwquality absent ou non conforme")
     grep -q '^auth required pam_google_authenticator.so$' /etc/pam.d/sshd 2>/dev/null \
         || failures+=("Module PAM TOTP absent ou non conforme")
+    if grep -Eq '^[[:space:]]*(@include[[:space:]]+common-auth|auth[[:space:]]+(include|substack)[[:space:]]+common-auth|auth[[:space:]]+[^#]*pam_unix\.so)' /etc/pam.d/sshd 2>/dev/null; then
+        failures+=("La pile PAM SSH autorise encore l'authentification par mot de passe au lieu de clé ED25519 + TOTP")
+    fi
     [[ "$(awk -F: '$1 == "root" {print $4 ":" $5 ":" $6; exit}' /etc/shadow)" == 1:30:7 ]] \
         || failures+=("Politique d'expiration root non conforme")
     [[ "$(passwd -S root 2>/dev/null | awk '{print $2}')" == P ]] || failures+=("Le compte root ne possède pas de mot de passe de secours local actif")

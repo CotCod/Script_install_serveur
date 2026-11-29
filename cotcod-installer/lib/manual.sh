@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 
+fail2ban_jail_contains_ip() {
+    local address=$1 status=$2
+    printf '%s\n' "$status" \
+        | python3 -c 'import re,sys; ip=sys.argv[1]; print("1" if re.search(r"(?<![0-9A-Fa-f:.])"+re.escape(ip)+r"(?![0-9A-Fa-f:.])",sys.stdin.read()) else "0")' "$address" \
+        | grep -qx 1
+}
+
 record_manual_step() {
-    local step=$1 label evidence="" required_step iso_source iso_algorithm iso_checksum iso_date expected_length iso_path calculated_checksum reference_checksum iso_default iso_candidate disabled_services retained_services iso_index
+    local step=$1 label evidence="" required_step iso_source iso_algorithm iso_checksum iso_date expected_length iso_path calculated_checksum reference_checksum iso_default iso_candidate disabled_services retained_services iso_index test_ip fail2ban_status_before fail2ban_status_after
     local -a iso_candidates=()
     case "$step" in
         iso_verification) label="Vérification de la provenance, de l'empreinte de contrôle et de la date de l'image ISO (chapitre 3)" ;;
@@ -216,6 +223,33 @@ record_manual_step() {
                 || die "Configurez d'abord Fail2Ban."
             [[ "$(jq -r '.steps.external_scan.status // ""' "$STATE_FILE")" == succeeded ]] \
                 || die "Consignez d'abord le scan externe après activation du pare-feu."
+            while :; do
+                prompt_value test_ip "Adresse IP du poste de test externe : "
+                python3 -c 'import ipaddress,sys; ipaddress.ip_address(sys.argv[1])' "$test_ip" >/dev/null 2>&1 && break
+                warn "Adresse IP invalide."
+            done
+            fail2ban_status_before=$(fail2ban-client status sshd 2>&1) \
+                || die "Impossible de lire l’état de la jail sshd."
+            if fail2ban_jail_contains_ip "$test_ip" "$fail2ban_status_before"; then
+                die "L’adresse $test_ip est déjà bannie; choisissez un poste de test non banni pour contrôler un nouveau bannissement."
+            fi
+            printf 'Depuis %s, effectuez cinq connexions SSH échouées vers le port %s; n’utilisez pas la session technicien actuelle.\n' \
+                "$test_ip" "$(jq -r '.steps.ssh.port' "$STATE_FILE")"
+            read -r -p "Appuyez sur Entrée après les cinq échecs de connexion : " _ || die "Lecture interrompue."
+            fail2ban_status_after=$(fail2ban-client status sshd 2>&1) \
+                || die "Impossible de relire l’état de la jail sshd après le test."
+            if ! fail2ban_jail_contains_ip "$test_ip" "$fail2ban_status_after"; then
+                printf '%s\n' "$fail2ban_status_after"
+                die "Fail2Ban n’a pas banni $test_ip après cinq échecs. Vérifiez les journaux SSH et Fail2Ban; l’étape reste non validée."
+            fi
+            fail2ban-client set sshd unbanip "$test_ip" \
+                || die "Le test a banni $test_ip, mais son débannissement a échoué; débannissez-le manuellement avant de poursuivre."
+            fail2ban_status_after=$(fail2ban-client status sshd 2>&1) \
+                || die "Impossible de vérifier l’état après débannissement."
+            if fail2ban_jail_contains_ip "$test_ip" "$fail2ban_status_after"; then
+                die "$test_ip apparaît toujours dans la liste des IP bannies après la demande de débannissement."
+            fi
+            evidence="test SSH depuis $test_ip; bannissement automatique observé après cinq échecs; adresse débannie et absence vérifiée dans la jail sshd"
             ;;
         reboot_validation)
             for required_step in firewall external_scan fail2ban sysctl apparmor; do
