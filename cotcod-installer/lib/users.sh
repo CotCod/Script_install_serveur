@@ -87,6 +87,8 @@ users_apply() {
     local existing_record existing_uid existing_home
     for user in "${admins[@]}"; do
         if getent passwd "$user" >/dev/null; then
+            awk -F: -v user="$user" '$1 == user {found=1} END {exit !found}' /etc/passwd \
+                || die "Le compte $user est fourni par un annuaire externe, pas par /etc/passwd; les comptes externes ne sont pas modifiés par cet installateur."
             existing_record=$(getent passwd "$user")
             existing_uid=$(cut -d: -f3 <<< "$existing_record")
             existing_home=$(cut -d: -f6 <<< "$existing_record")
@@ -143,9 +145,8 @@ users_apply() {
     for idx in "${!admins[@]}"; do
         user=${admins[$idx]}
         if ! getent passwd "$user" >/dev/null; then
-            printf 'Création du compte %s : le technicien devra définir son mot de passe.\n' "$user"
+            printf 'Création du compte %s.\n' "$user"
             adduser --disabled-password --gecos "${display_names[$idx]}" "$user"
-            passwd "$user"
             created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
         else
             created_at="déjà présent"
@@ -153,6 +154,8 @@ users_apply() {
         usermod -c "${display_names[$idx]}" "$user"
         usermod -aG sudo "$user"
         chage -M 30 -m 1 -W 7 "$user"
+        printf 'Définition ou renouvellement du mot de passe de %s selon la politique CotCod.\n' "$user"
+        passwd "$user" || { state_set_status users failed; die "Impossible de définir un mot de passe conforme pour $user."; }
         [[ -d "/home/$user" ]] && chmod 750 "/home/$user"
         group_list=$(id -nG "$user")
         [[ " $group_list " == *" sudo "* ]] || { state_set_status users failed; die "Le compte $user n'est pas membre du groupe sudo."; }
@@ -161,6 +164,16 @@ users_apply() {
             --arg home "$(stat -c '%a' "/home/$user" 2>/dev/null || printf absent)" \
             --arg created "$created_at"
     done
+    printf '\nDéfinissez le mot de passe root de secours local. Il ne sera ni affiché ni enregistré par CotCod.\n'
+    passwd root || { state_set_status users failed; die "Impossible de définir le mot de passe root de secours."; }
+    local account_name account_uid
+    while IFS=: read -r account_name _ account_uid _ _ _ _; do
+        [[ "$account_uid" =~ ^[0-9]+$ ]] || continue
+        ((account_uid >= 1000)) || continue
+        [[ "$account_name" != nobody ]] || continue
+        chage -M 30 -m 1 -W 7 "$account_name" \
+            || { state_set_status users failed; die "Impossible d'appliquer la politique d'expiration au compte $account_name."; }
+    done < /etc/passwd
     chage -M 30 -m 1 -W 7 root
 
     state_set_status users succeeded

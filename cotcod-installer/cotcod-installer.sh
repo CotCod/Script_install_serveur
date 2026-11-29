@@ -37,7 +37,7 @@ Options:
   --final-audit        Contrôler la conformité finale et clôturer la session
   --apply-protections  Configurer UFW, Fail2Ban, sysctl et AppArmor
   --apply-users        Configurer la politique des mots de passe et comptes sudo
-  --inspect-storage    Relever les disques, montages et valider fstab (lecture seule)
+  --inspect-storage    Relever le stockage et lancer mount -a après confirmation
   --inspect-network    Relever interfaces, routes, DNS et synchronisation (lecture seule)
   --configure-network  Configurer l'IPv4 statique avec retour arrière programmé
   --new-session         Démarrer une nouvelle session au lieu de reprendre

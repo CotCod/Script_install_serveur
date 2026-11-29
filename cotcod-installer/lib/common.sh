@@ -45,12 +45,13 @@ confirm_yes_no() {
 dependency_package_for() {
     case "$1" in
         apt|apt-get) printf apt ;;
+        adduser) printf adduser ;;
         jq) printf jq ;;
         awk) printf mawk ;;
         bash) printf bash ;;
-        blkid|findmnt|lsblk|runuser) printf util-linux ;;
+        blkid|findmnt|lsblk|mount|runuser) printf util-linux ;;
         chage|passwd|useradd|usermod|chpasswd) printf passwd ;;
-        chmod|chown|cp|cut|date|df|dirname|head|install|mktemp|mv|nproc|numfmt|paste|shuf|stat|timeout|uname) printf coreutils ;;
+        cat|chmod|chown|cp|cut|date|df|dirname|head|install|mkdir|mktemp|mv|nproc|numfmt|paste|rm|shuf|stat|timeout|tr|uname) printf coreutils ;;
         dpkg|dpkg-query) printf dpkg ;;
         fail2ban-client) printf fail2ban ;;
         find) printf findutils ;;
@@ -63,6 +64,7 @@ dependency_package_for() {
         id) printf coreutils ;;
         ifdown|ifup) printf ifupdown ;;
         ip|ss) printf iproute2 ;;
+        ping) printf iputils-ping ;;
         locale-gen|update-locale) printf locales ;;
         netplan) printf netplan.io ;;
         python3) printf python3 ;;
@@ -103,13 +105,14 @@ ensure_required_commands() {
     source /etc/os-release
     distro=${ID:-unknown}
     required_commands=(
-        apt apt-get awk bash blkid chage chmod chown cp cut date df dirname dpkg dpkg-query
+        adduser apt apt-get awk bash blkid cat chage chmod chown cp cut date df dirname dpkg dpkg-query
         fail2ban-client find findmnt free getent google-authenticator grep head hostname
-        hostnamectl iconv id install ip jq journalctl locale locale-gen localectl lsblk mktemp
-        mv nproc numfmt passwd paste python3 runuser sed shuf ss sshd ssh-keygen stat sudo
+        hostnamectl iconv id install ip jq journalctl locale locale-gen localectl lsblk mount mktemp
+        mkdir mv nproc numfmt passwd paste python3 rm runuser sed shuf ss sshd ssh-keygen stat sudo tr
         sysctl systemctl systemd-run tar timedatectl timeout ufw uname update-locale useradd
         usermod chpasswd visudo aa-enforce aa-status
     )
+    required_commands+=(ping)
     case "$distro" in
         debian) required_commands+=(ifdown ifup resolvconf) ;;
         ubuntu) required_commands+=(netplan) ;;
@@ -172,7 +175,7 @@ preflight() {
     command_exists systemctl || die "Commande requise absente: systemctl"
 
     state_put_host "$distro" "$version" "$arch" "${PRETTY_NAME:-$distro}"
-    state_update '.steps.os_support = {status:"succeeded", completion_type:"automatic_detection", distribution:$distro, version:$version, architecture:$arch, detected_at:$now} | .steps.iso_verification = {status:"not_applicable", reason:"Le système est déjà installé; le média ISO est absent du serveur."}' \
+    state_update '.steps.os_support = ((.steps.os_support // {}) + {status:(if .steps.os_support.status == "succeeded" then "succeeded" else "detected" end), completion_type:"automatic_detection", distribution:$distro, version:$version, architecture:$arch, detected_at:$now}) | .steps.iso_verification = ((.steps.iso_verification // {}) + {status:(.steps.iso_verification.status // "not_started"), media_on_server:false, detected_at:$now}) | .steps.supported_release = (.steps.supported_release // {status:"not_started"}) | .steps.minimal_installation = (.steps.minimal_installation // {status:"not_started"})' \
         --arg distro "$distro" --arg version "$version" --arg arch "$arch"
     log "Système détecté: ${PRETTY_NAME:-$distro} ($arch)"
     log "Préflight non invasif réussi."

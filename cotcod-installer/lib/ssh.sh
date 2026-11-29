@@ -155,14 +155,18 @@ ssh_change_port() {
 }
 
 mfa_configure() {
-    local session_id=$1 user auth_pam ssh_config existing_pam auth_effective mfa_state old_auth_pam old_ssh_config
+    local session_id=$1 user auth_pam ssh_config existing_pam auth_effective mfa_state old_auth_pam old_ssh_config enrollment_status
     local -a admins
     state_require_confirmed preparation
     [[ "$(jq -r '.steps.ssh.status // ""' "$STATE_FILE")" == succeeded ]] \
         || die "Validez d'abord la nouvelle connexion SSH par clé sur le port personnalisé."
     mfa_state=$(jq -r '.steps.mfa.status // "not_started"' "$STATE_FILE")
-    [[ "$mfa_state" == not_started || "$mfa_state" == in_progress ]] \
+    [[ "$mfa_state" == not_started || "$mfa_state" == in_progress || "$mfa_state" == failed ]] \
         || die "L'étape MFA est en état '$mfa_state'; vérifiez les comptes et sauvegardes avant reprise."
+    if [[ "$mfa_state" == failed ]]; then
+        confirm_yes_no "L'étape MFA précédente a échoué. Après examen des sauvegardes, reprendre son application ?" \
+            || die "Reprise MFA annulée."
+    fi
     mapfile -t admins < <(jq -r '.preparation.authorized_admins[]' "$STATE_FILE")
     for user in "${admins[@]}"; do
         [[ -f "/home/$user/.ssh/authorized_keys" ]] || die "La clé SSH de $user est absente; corrigez l'accès avant d'activer le MFA."
@@ -183,15 +187,30 @@ mfa_configure() {
 
     state_set_status mfa in_progress
     for user in "${admins[@]}"; do
-        if [[ ! -f "/home/$user/.google_authenticator" ]]; then
+        enrollment_status=$(jq -r --arg user "$user" '.steps.mfa.enrollments[$user].status // "not_started"' "$STATE_FILE")
+        if [[ "$enrollment_status" != succeeded ]]; then
+            if [[ -f "/home/$user/.google_authenticator" ]]; then
+                printf 'Un secret MFA existe déjà pour %s; le protocole exige un secret neuf. Il sera remplacé et les anciens codes cesseront de fonctionner.\n' "$user"
+                confirm_yes_no "Générer et remettre un nouveau secret TOTP à $user ?" \
+                    || die "Le nouvel enrôlement MFA de $user est obligatoire."
+            fi
             printf '\nEnrôlement TOTP de %s. L’utilisateur doit conserver lui-même ses codes de récupération.\n' "$user"
-            runuser --login "$user" --command google-authenticator
+            runuser --login "$user" --command 'google-authenticator --time-based --disallow-reuse --force --rate-limit=3 --rate-time=30'
         else
-            printf 'TOTP déjà initialisé pour %s; vérification des permissions.\n' "$user"
+            printf 'Enrôlement déjà consigné pour %s; vérification de la reprise.\n' "$user"
         fi
         [[ -f "/home/$user/.google_authenticator" ]] || { state_set_status mfa failed; die "Fichier TOTP absent pour $user."; }
         chmod 600 "/home/$user/.google_authenticator"
         chown "$user:$user" "/home/$user/.google_authenticator"
+        grep -q '^" TOTP_AUTH$' "/home/$user/.google_authenticator" \
+            || { state_set_status mfa failed; die "Le compte $user n'utilise pas un secret TOTP."; }
+        grep -q '^" DISALLOW_REUSE' "/home/$user/.google_authenticator" \
+            || { state_set_status mfa failed; die "La réutilisation des codes TOTP n'est pas interdite pour $user."; }
+        grep -Eq '^" RATE_LIMIT 3 30([[:space:]]|$)' "/home/$user/.google_authenticator" \
+            || { state_set_status mfa failed; die "La limitation MFA (3 tentatives par 30 secondes) est absente pour $user."; }
+        grep -q '^" HOTP_COUNTER ' "/home/$user/.google_authenticator" \
+            && { state_set_status mfa failed; die "Le compte $user est en mode HOTP; seul TOTP est conforme."; }
+        state_update '.steps.mfa.enrollments[$user] = {status:"succeeded", configured_at:$now, file:"/home/" + $user + "/.google_authenticator"}' --arg user "$user"
     done
 
     auth_pam=$(cat /etc/pam.d/sshd)
@@ -220,7 +239,7 @@ mfa_configure() {
         || { write_config_file /etc/pam.d/sshd "$old_auth_pam"; write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_ssh_config"; state_set_status mfa failed; die "sshd n'impose pas la clé et le MFA; les configurations précédentes ont été restaurées."; }
     systemctl reload ssh || { write_config_file /etc/pam.d/sshd "$old_auth_pam"; write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_ssh_config"; systemctl reload ssh || true; state_set_status mfa failed; die "Rechargement SSH impossible; configurations précédentes restaurées."; }
 
-    state_update '.steps.mfa = {status:"in_progress", configured:true, accounts:$accounts, pam_file:"/etc/pam.d/sshd", configured_at:$now} | .report.mfa = {solution:"libpam-google-authenticator (TOTP)", accounts:$accounts, recovery_codes:"remis aux utilisateurs; non conservés par CotCod", configured_at:$now}' \
+    state_update '.steps.mfa = (.steps.mfa + {status:"in_progress", configured:true, accounts:$accounts, pam_file:"/etc/pam.d/sshd", configured_at:$now}) | .report.mfa = {solution:"libpam-google-authenticator (TOTP)", accounts:$accounts, recovery_codes:"remis aux utilisateurs; non conservés par CotCod", configured_at:$now}' \
         --argjson accounts "$(printf '%s\n' "${admins[@]}" | jq -R . | jq -s .)"
     log "MFA configuré. Ne fermez pas la session SSH actuelle."
     log "Testez depuis une nouvelle session : clé ED25519 puis code TOTP, puis consignez avec --record-manual mfa."

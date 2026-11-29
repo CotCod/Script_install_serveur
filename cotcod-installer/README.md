@@ -20,6 +20,11 @@ technicien : vérification des services, partitionnement, tests réseau et SSH,
 scan externe, test Fail2Ban et redémarrages. Il demande une confirmation et une
 note de preuve pour ces contrôles.
 
+La vérification du média ISO et la validation du statut Stable/LTS sont aussi
+consignées au début du parcours. Comme le système est déjà démarré, le technicien
+fournit la source officielle, le SHA-256 vérifié et la date depuis son poste
+d'installation; aucun chemin de fichier ISO n'est demandé sur le serveur.
+
 Si l’assistant demande un redémarrage, redémarrez le serveur puis relancez la
 même commande. La dernière session inachevée est reprise automatiquement. Pour
 commencer volontairement une nouvelle session, utilisez :
@@ -46,17 +51,21 @@ Le parcours effectue, dans l’ordre :
 2. Inventaire puis mise à jour du système, installation des outils CotCod,
    configuration du hostname, de la locale française (`LANG=fr_FR.UTF-8`,
    `LANGUAGE=en_US:en`), du clavier et du fuseau horaire.
-3. Revue des services, contrôle du stockage et validation manuelle de
-   `/etc/fstab`.
-4. Configuration réseau IPv4 statique avec retour arrière programmé, puis test
-   de connectivité depuis le poste technicien.
-5. Politique de mots de passe et comptes administrateurs nominatifs.
-6. Configuration SSH progressive : test de clé, désactivation du mot de passe,
+3. Attestation d'une installation minimale et revue des services actifs.
+4. Inventaire des disques, UUID, systèmes de fichiers, types de supports et
+   options; contrôle `findmnt --verify`, puis test confirmé `mount -a`.
+5. Configuration réseau IPv4 statique avec retour arrière programmé, tests
+   `ping` vers la passerelle, 1.1.1.1 et google.com, puis test externe technicien.
+6. Politique des mots de passe pour les comptes locaux, création des comptes
+   administrateurs nominatifs, définition du mot de passe root et attestation de
+   son dépôt dans le Coffre des secrets.
+7. Configuration SSH progressive : test de clé, désactivation du mot de passe,
    changement de port et nouveau test.
-7. Enrôlement TOTP, configuration du pare-feu, Fail2Ban, sysctl et AppArmor.
-8. Redémarrage demandé au technicien, audit final de l’état réel et génération
-   du rapport PDF dans le répertoire d’état (par défaut
-   `/var/lib/cotcod-installer`).
+8. Enrôlement TOTP avec anti-réutilisation et limitation des tentatives; UFW,
+   Fail2Ban, sysctl et AppArmor.
+9. Scan externe, test réel de bannissement/déblocage, redémarrage, audit final,
+   rapport PDF et documentation d'exploitation texte dans le répertoire d'état
+   (par défaut `/var/lib/cotcod-installer`).
 
 L’installateur intervient sur un système d’exploitation déjà installé; il ne
 demande donc pas le chemin d’une image ISO qui n’est généralement pas présente
@@ -64,8 +73,10 @@ sur le serveur. La distribution, la version et l’architecture sont détectées
 automatiquement.
 
 Le rapport PDF est marqué provisoire tant que l’audit final n’a pas réussi. La
-session n’est clôturée qu’après génération du rapport à la suite d’un audit
-réussi.
+session n’est clôturée qu’après génération du rapport et du guide d’exploitation
+à la suite d’un audit réussi. Les essais d'accès depuis un autre poste, le scan
+Nmap, le bannissement/déblocage Fail2Ban et les redémarrages sont attestés avec
+une référence de preuve; l'installateur ne les déclare jamais réussis lui-même.
 
 ## Options avancées
 

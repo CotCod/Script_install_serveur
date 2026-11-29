@@ -27,7 +27,7 @@ network_inspect() {
 }
 
 network_configure() {
-    local session_id=$1 route interface detected_ip detected_prefix gateway ip prefix choice
+    local session_id=$1 route interface detected_ip detected_prefix gateway ip prefix choice connectivity_output
     local os network_kind config_path archive backup_dir rollback_unit config_content current_ip netmask
     local iface_match config_files iface_count network_state alternative_pkg
     local -a alternative_ntp=()
@@ -225,6 +225,19 @@ EOF
         || ! ip -4 route show default | grep -Fq "via $gateway"; then
         die "La nouvelle adresse ou la route n'est pas active; le retour arrière reste programmé."
     fi
+    connectivity_output=$( {
+        printf '%s\n' '=== Passerelle ==='
+        ping -n -c 4 -W 2 "$gateway"
+        printf '%s\n' '=== Internet IPv4 ==='
+        ping -n -c 4 -W 2 1.1.1.1
+        printf '%s\n' '=== Résolution DNS et Internet ==='
+        ping -n -c 4 -W 2 google.com
+    } 2>&1) || {
+        state_update '.steps.network.connectivity = {status:"failed", output:$output, checked_at:$now}' --arg output "$connectivity_output"
+        die "Un test ping protocolaire a échoué; le retour arrière réseau reste programmé."
+    }
+    state_update '.steps.network.connectivity = {status:"succeeded", output:$output, checked_at:$now} | .report.network.connectivity_tests = $output' --arg output "$connectivity_output"
+    printf '%s\n' "$connectivity_output"
     printf 'L’adresse et la route sont actives. Testez maintenant depuis le poste technicien la connexion SSH et l’accès à Internet.\n'
     confirm_yes_no "Les tests externes réussissent-ils ? Conserver cette configuration réseau ?" \
         || die "Réseau non validé; le retour arrière reste programmé."

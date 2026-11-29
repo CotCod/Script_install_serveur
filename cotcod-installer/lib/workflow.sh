@@ -95,6 +95,10 @@ run_installation_workflow() {
     printf 'L’assistant conserve sa progression. Après un redémarrage demandé, relancez simplement : sudo ./cotcod-installer.sh\n\n'
     preflight
 
+    workflow_attest iso_verification "Depuis le poste d'installation, comparez le SHA-256 du média à la somme publiée par l'éditeur. Le script demandera source, empreinte et date; aucun chemin ISO n'est requis sur le serveur."
+    workflow_attest supported_release "Vérifiez la version détectée sur la page officielle Debian/Ubuntu et confirmez qu'elle est Stable ou Ubuntu Server LTS prise en charge."
+    workflow_attest minimal_installation "Confirmez que l'installation initiale est minimale et n'inclut ni bureau, ni impression, ni multimédia, ni service métier."
+
     if [[ "$(jq -r '.preparation.client // empty' "$STATE_FILE")" == "" ]]; then
         collect_preparation "$session_id"
     elif [[ "$(jq -r '.steps.preparation.confirmed // false' "$STATE_FILE")" != true ]]; then
@@ -131,6 +135,7 @@ run_installation_workflow() {
         workflow_attest network "Depuis le poste technicien, vérifiez l’adresse fixe, la passerelle, le DNS et l’accès SSH."
     fi
     if [[ "$(workflow_status users)" != succeeded ]]; then users_apply "$session_id"; fi
+    workflow_attest root_password_vault "Définissez le mot de passe root pour le dépannage local et consignez-le dans le Coffre des secrets CotCod; ne saisissez jamais ce secret dans l'installateur."
 
     if [[ "$(workflow_status ssh)" != succeeded ]]; then
         if [[ "$(jq -r '.steps.ssh.initial_configuration // ""' "$STATE_FILE")" != succeeded ]]; then ssh_initial_configure "$session_id"; fi

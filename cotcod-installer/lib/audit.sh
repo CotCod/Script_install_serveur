@@ -7,11 +7,13 @@ audit_final() {
     local cpu_model cpu_count ram serial_uuid total_disk_bytes total_disk readable_total ports journal_summary
     local locale_file keyboard_status apparmor_errors inbound_rules
     local user group_list home_mode auth_file_mode shadow_policy forbidden_user home_owner key_owner sudo_check authorized_keys fail2ban_active apparmor_kernel journal_critical
+    local fail2ban_ignore storage_uuid_violations human_accounts apparmor_loaded_count apparmor_enforce_count apparmor_complain_count storage_types_json
+    local human_account authorized listeners_json unexpected_listeners test_target
     local -a failures=()
     local -a admins
     local step
 
-    for step in os_support base_installation services_review storage network users ssh_key_test ssh_password_test ssh mfa firewall external_scan fail2ban sysctl apparmor reboot_validation; do
+    for step in iso_verification supported_release minimal_installation os_support base_installation services_review storage network users root_password_vault ssh_key_test ssh_password_test ssh mfa firewall external_scan fail2ban sysctl apparmor reboot_validation; do
         if [[ "$(jq -r --arg step "$step" '.steps[$step].status // "not_started"' "$STATE_FILE")" != succeeded ]]; then
             failures+=("Étape non validée : $step")
         fi
@@ -21,6 +23,10 @@ audit_final() {
         [[ "$(cat /proc/sys/kernel/random/boot_id)" != "$(jq -r '.steps.base_reboot.boot_id_before' "$STATE_FILE")" ]] || failures+=("Le serveur n'a pas redémarré après la mise à jour initiale")
     fi
     [[ ! -e /var/run/reboot-required ]] || failures+=("Redémarrage système en attente")
+    [[ "$(jq -r '.steps.storage.mount_a.status // ""' "$STATE_FILE")" == succeeded ]] || failures+=("Le test mount -a n'a pas réussi")
+    [[ -n "$(jq -r '.steps.storage.evidence // empty' "$STATE_FILE")" ]] || failures+=("La revue du partitionnement, des UUID, capacités et options de montage n'est pas documentée")
+    storage_uuid_violations=$(awk '!/^[[:space:]]*#/ && NF >= 3 && $2 != "none" && $3 != "swap" && $1 ~ /^\/dev\// {print $1 " -> " $2}' /etc/fstab)
+    [[ -z "$storage_uuid_violations" ]] || failures+=("Montages permanents utilisant /dev au lieu d'UUID/PARTUUID : $storage_uuid_violations")
 
     expected_ip=$(jq -r '.preparation.ip_address // ""' "$STATE_FILE")
     expected_hostname=$(jq -r '.preparation.hostname // ""' "$STATE_FILE")
@@ -57,6 +63,12 @@ audit_final() {
     default_route=$(ip -4 route show default 2>/dev/null || true)
     [[ -n "$default_route" ]] || failures+=("Route IPv4 par défaut absente")
     [[ "$default_route" == *"via $expected_gateway"* && "$default_route" == *"dev $expected_iface"* ]] || failures+=("Route par défaut différente de la passerelle/interface configurée")
+    [[ "$(jq -r '.steps.network.connectivity.status // ""' "$STATE_FILE")" == succeeded ]] || failures+=("Les tests ping passerelle, 1.1.1.1 et google.com ne sont pas tous réussis")
+    for test_target in "$expected_gateway" 1.1.1.1 google.com; do
+        if ! ping -n -c 1 -W 2 "$test_target" >/dev/null 2>&1; then
+            failures+=("Test réseau final en échec : ping $test_target")
+        fi
+    done
 
     if command_exists resolvectl; then
         active_dns=$(resolvectl dns 2>/dev/null || true)
@@ -94,6 +106,11 @@ audit_final() {
             failures+=("Environnement graphique installé : $package_name")
         fi
     done
+    for package_name in cups cups-daemon cups-browsed minidlna mediatomb; do
+        if dpkg-query -W -f='${db:Status-Status}' "$package_name" 2>/dev/null | grep -qx installed; then
+            failures+=("Service d'impression ou multimédia installé : $package_name")
+        fi
+    done
 
     if command_exists sshd; then
         sshd_effective=$(sshd -T 2>/dev/null || true)
@@ -115,6 +132,22 @@ audit_final() {
         if ss -H -ltn | awk '$4 ~ /:22$/ {found=1} END {exit !found}'; then
             failures+=("Le port SSH 22 reste à l'écoute")
         fi
+        listeners_json=$(ss -H -tulpn 2>&1 || true)
+        unexpected_listeners=$(awk -v ssh_port="$ssh_port" '
+            {
+                proto=$1
+                local_addr=$5
+                if (proto !~ /^(tcp|udp)$/) next
+                if (proto == "tcp" && $2 != "LISTEN") next
+                if (proto == "udp" && $2 != "UNCONN") next
+                if (local_addr ~ /^127\./ || local_addr ~ /^\[::1\]:/ || local_addr ~ /^::1:/) next
+                port=local_addr
+                sub(/^.*:/, "", port)
+                if (proto == "udp" && (port == 68 || port == 546)) next
+                if (proto != "tcp" || port != ssh_port) print proto " " local_addr
+            }
+        ' <<< "$listeners_json")
+        [[ -z "$unexpected_listeners" ]] || failures+=("Services réseau inattendus à l'écoute hors boucle locale : $unexpected_listeners")
     else
         ssh_port=absent
         failures+=("OpenSSH serveur absent")
@@ -139,6 +172,8 @@ audit_final() {
     [[ "$(fail2ban-client get sshd findtime 2>/dev/null || true)" == 600 ]] || failures+=("Fail2Ban findtime différent de 10 minutes")
     [[ "$(fail2ban-client get sshd bantime 2>/dev/null || true)" == 3600 ]] || failures+=("Fail2Ban bantime différent de 1 heure")
     [[ "$(fail2ban-client get sshd port 2>/dev/null || true)" == *"$ssh_port"* ]] || failures+=("Fail2Ban ne surveille pas le port SSH configuré")
+    fail2ban_ignore=$(fail2ban-client get sshd ignoreip 2>/dev/null || true)
+    [[ "$fail2ban_ignore" == *127.0.0.1/8* && "$fail2ban_ignore" == *::1* ]] || failures+=("Fail2Ban n'exclut pas les adresses locales via ignoreip")
 
     local key value
     while read -r key value; do
@@ -178,6 +213,9 @@ kernel.dmesg_restrict 1
 kernel.kptr_restrict 2
 EOF
     [[ -f /etc/sysctl.d/99-cotcod.conf ]] || failures+=("Fichier Sysctl CotCod absent")
+    if grep -Eq '^[[:space:]]*[^#[:space:]]' /etc/sysctl.conf 2>/dev/null; then
+        failures+=("/etc/sysctl.conf contient des paramètres; le protocole réserve ces paramètres à /etc/sysctl.d/")
+    fi
 
     apparmor_status=$(aa-status 2>&1 || true)
     apparmor_errors=$(journalctl -u apparmor -p err..alert -n 100 --no-pager 2>&1 || true)
@@ -186,7 +224,12 @@ EOF
     [[ "$apparmor_status" == *"apparmor module is loaded"* || "$apparmor_status" == *"apparmor is enabled"* ]] || failures+=("AppArmor inactif")
     [[ "$apparmor_status" == *"enforce"* ]] || failures+=("Aucun profil AppArmor en mode enforce")
     [[ "$apparmor_kernel" == Y ]] || failures+=("Module AppArmor non chargé dans le noyau")
-    grep -Eq '[1-9][0-9]* profiles? are in complain mode' <<< "$apparmor_status" && failures+=("Un ou plusieurs profils AppArmor sont en complain")
+    grep -Eq '[1-9][0-9]* profiles? (are|is) in complain mode' <<< "$apparmor_status" && failures+=("Un ou plusieurs profils AppArmor sont en complain")
+    apparmor_loaded_count=$(sed -nE 's/^[[:space:]]*([0-9]+) profiles? (are|is) loaded\..*/\1/p' <<< "$apparmor_status" | head -n1)
+    apparmor_enforce_count=$(sed -nE 's/^[[:space:]]*([0-9]+) profiles? (are|is) in enforce mode\..*/\1/p' <<< "$apparmor_status" | head -n1)
+    apparmor_complain_count=$(sed -nE 's/^[[:space:]]*([0-9]+) profiles? (are|is) in complain mode\..*/\1/p' <<< "$apparmor_status" | head -n1)
+    [[ "$apparmor_loaded_count" =~ ^[0-9]+$ && "$apparmor_enforce_count" =~ ^[0-9]+$ && "$apparmor_loaded_count" == "$apparmor_enforce_count" ]] \
+        || failures+=("Tous les profils AppArmor chargés ne sont pas en mode enforce")
     [[ -e /etc/apparmor.d/usr.sbin.sshd || "$apparmor_status" == *"/usr/sbin/sshd"* ]] || failures+=("Profil AppArmor sshd absent")
     [[ -z "$apparmor_errors" || "$apparmor_errors" == *"-- No entries --"* ]] || failures+=("Erreurs AppArmor détectées dans les journaux")
     [[ -z "$journal_critical" || "$journal_critical" == *"-- No entries --"* ]] || failures+=("Erreurs critiques ou alertes présentes dans le journal courant")
@@ -207,14 +250,26 @@ EOF
         || failures+=("Module PAM pwquality absent ou non conforme")
     grep -q '^auth required pam_google_authenticator.so$' /etc/pam.d/sshd 2>/dev/null \
         || failures+=("Module PAM TOTP absent ou non conforme")
-    [[ "$(getent shadow root 2>/dev/null | awk -F: '{print $4 ":" $5 ":" $6}')" == 1:30:7 ]] \
+    [[ "$(awk -F: '$1 == "root" {print $4 ":" $5 ":" $6; exit}' /etc/shadow)" == 1:30:7 ]] \
         || failures+=("Politique d'expiration root non conforme")
+    [[ "$(passwd -S root 2>/dev/null | awk '{print $2}')" == P ]] || failures+=("Le compte root ne possède pas de mot de passe de secours local actif")
     for forbidden_user in admin administrator support tech user test cotcod; do
-        if getent passwd "$forbidden_user" >/dev/null 2>&1; then failures+=("Compte interdit présent : $forbidden_user"); fi
+        if awk -F: -v user="$forbidden_user" '$1 == user {found=1} END {exit !found}' /etc/passwd; then failures+=("Compte interdit présent : $forbidden_user"); fi
     done
     mapfile -t admins < <(jq -r '.preparation.authorized_admins[]' "$STATE_FILE")
+    human_accounts=$(awk -F: '$3 >= 1000 && $1 != "nobody" && $7 !~ /(nologin|false)$/ {print $1}' /etc/passwd)
+    while IFS= read -r human_account; do
+        [[ -n "$human_account" ]] || continue
+        authorized=false
+        for user in "${admins[@]}"; do [[ "$user" == "$human_account" ]] && authorized=true; done
+        [[ "$authorized" == true ]] || failures+=("Compte local nominatif non autorisé par la préparation : $human_account")
+        [[ "$(awk -F: -v user="$human_account" '$1 == user {print $4 ":" $5 ":" $6; exit}' /etc/shadow)" == 1:30:7 ]] \
+            || failures+=("Politique d'expiration non conforme pour le compte local $human_account")
+    done <<< "$human_accounts"
     authorized_keys=$(printf '/home/%s/.ssh/authorized_keys\n' "${admins[@]}")
     for user in "${admins[@]}"; do
+        [[ "$(jq -r --arg user "$user" '.steps.mfa.enrollments[$user].status // ""' "$STATE_FILE")" == succeeded ]] \
+            || failures+=("Le nouvel enrôlement TOTP de $user n'est pas consigné dans cette session")
         group_list=$(id -nG "$user" 2>/dev/null || true)
         [[ " $group_list " == *" sudo "* ]] || failures+=("$user n'est pas membre de sudo")
         sudo_check=$(sudo -n -l -U "$user" 2>&1 || true)
@@ -235,13 +290,18 @@ EOF
         auth_file_mode=$(stat -c '%a' "/home/$user/.google_authenticator" 2>/dev/null || printf absent)
         [[ "$auth_file_mode" == 600 ]] || failures+=("Secret TOTP absent ou permissions incorrectes pour $user")
         [[ "$(stat -c '%U' "/home/$user/.google_authenticator" 2>/dev/null || true)" == "$user" ]] || failures+=("Propriétaire du secret TOTP incorrect pour $user")
-        shadow_policy=$(getent shadow "$user" 2>/dev/null | awk -F: '{print $4 ":" $5 ":" $6}' || true)
+        grep -q '^" TOTP_AUTH$' "/home/$user/.google_authenticator" 2>/dev/null || failures+=("Le secret MFA de $user n'est pas TOTP")
+        grep -q '^" HOTP_COUNTER ' "/home/$user/.google_authenticator" 2>/dev/null && failures+=("Le secret MFA de $user utilise HOTP au lieu de TOTP")
+        grep -q '^" DISALLOW_REUSE' "/home/$user/.google_authenticator" 2>/dev/null || failures+=("La réutilisation du code MFA reste possible pour $user")
+        grep -Eq '^" RATE_LIMIT 3 30([[:space:]]|$)' "/home/$user/.google_authenticator" 2>/dev/null || failures+=("La limitation des tentatives MFA n'est pas conforme pour $user")
+        shadow_policy=$(awk -F: -v user="$user" '$1 == user {print $4 ":" $5 ":" $6; exit}' /etc/shadow)
         [[ "$shadow_policy" == 1:30:7 ]] || failures+=("Politique d'expiration non conforme pour $user")
     done
 
     interfaces_json=$(ip -brief address 2>&1 || true)
     links_json=$(ip -brief link 2>&1 || true)
     disks_json=$(lsblk -f 2>&1 || true)
+    storage_types_json=$(lsblk -dn -o NAME,ROTA,TRAN,MODEL,SIZE 2>&1 || true)
     mounts_json=$(findmnt -rn -o TARGET,SOURCE,FSTYPE,OPTIONS 2>&1 || true)
     storage_json=$(df -h 2>&1 || true)
     components=
@@ -250,9 +310,10 @@ EOF
         components+="$package_name: $package_version"$'\n'
     done
     journal_summary=$(journalctl --disk-usage 2>&1 || true)
+    [[ "$(systemctl is-active systemd-journald 2>/dev/null || true)" == active ]] || failures+=("systemd-journald inactif")
     findings=$(printf '%s\n' "${failures[@]}")
 
-    state_update '.report.kernel = $kernel | .report.hostname = $hostname | .report.system = ((.report.system // {}) + {operating_system:$os, kernel:$kernel, upgradable_packages:$upgrades, failed_systemd_units:$failed_units, hardware:{cpu_model:$cpu_model, vcpu:$cpu_count, ram:$ram, machine_id:$serial, total_storage:$total_disk}, component_versions:$components}) | .report.network = ((.report.network // {}) + {expected_ipv4:$expected_ip, active_interfaces:$interfaces, link_addresses:$links, default_route:$route, active_dns:$dns, ntp_synchronized:$ntp, timezone:$timezone}) | .report.storage = ((.report.storage // {}) + {filesystems:$filesystems, block_devices:$disks, mounts:$mounts}) | .report.users.authorized_keys = $authorized_keys | .report.users.root_usage = "réservé aux urgences, SSH interdit" | .report.ssh = ((.report.ssh // {}) + {effective_configuration:$ssh, port:$ssh_port}) | .report.firewall = ((.report.firewall // {}) + {status:$firewall, rules:$ports}) | .report.fail2ban = ((.report.fail2ban // {}) + {sshd_jail:$fail2ban}) | .report.apparmor = ((.report.apparmor // {}) + {status:$apparmor}) | .report.logging = {solution:"systemd-journald", journal_usage:$journal, rotation:"logrotate"} | .report.final_audit = {failures:$findings, performed_at:$now}' \
+    state_update '.report.kernel = $kernel | .report.hostname = $hostname | .report.system = ((.report.system // {}) + {operating_system:$os, kernel:$kernel, upgradable_packages:$upgrades, failed_systemd_units:$failed_units, hardware:{cpu_model:$cpu_model, vcpu:$cpu_count, ram:$ram, machine_id:$serial, total_storage:$total_disk}, component_versions:$components}) | .report.network = ((.report.network // {}) + {expected_ipv4:$expected_ip, active_interfaces:$interfaces, link_addresses:$links, default_route:$route, active_dns:$dns, ntp_synchronized:$ntp, timezone:$timezone}) | .report.storage = ((.report.storage // {}) + {filesystems:$filesystems, block_devices:$disks, storage_types:$storage_types, mounts:$mounts, uuid_policy_violations:$uuid_violations}) | .report.users.authorized_keys = $authorized_keys | .report.users.root_usage = "réservé aux urgences, SSH interdit" | .report.ssh = ((.report.ssh // {}) + {effective_configuration:$ssh, port:$ssh_port}) | .report.firewall = ((.report.firewall // {}) + {status:$firewall, rules:$ports}) | .report.fail2ban = ((.report.fail2ban // {}) + {sshd_jail:$fail2ban, ignoreip:$ignoreip}) | .report.apparmor = ((.report.apparmor // {}) + {status:$apparmor, loaded_profiles:$loaded, enforce_profiles:$enforce, complain_profiles:$complain}) | .report.logging = {solution:"systemd-journald", journal_usage:$journal, rotation:"logrotate"} | .report.final_audit = {failures:$findings, performed_at:$now}' \
         --arg kernel "$kernel" --arg hostname "$actual_hostname" --arg os "$os" \
         --arg upgrades "${upgrades:-aucun}" --arg failed_units "$failed_units" \
         --arg cpu_model "${cpu_model:-unknown}" --arg cpu_count "$cpu_count" --arg ram "${ram:-unknown}" \
@@ -261,13 +322,16 @@ EOF
         --arg authorized_keys "$authorized_keys" \
         --arg route "${default_route:-absente}" --arg dns "$active_dns" \
         --arg ntp "$ntp_state ($timesyncd_active)" --arg timezone "$timezone" --arg filesystems "$storage_json" \
-        --arg disks "$disks_json" --arg mounts "$mounts_json" \
+        --arg disks "$disks_json" --arg storage_types "$storage_types_json" --arg mounts "$mounts_json" \
         --arg ssh "$sshd_effective" --arg ssh_port "$ssh_port" \
         --arg firewall "$firewall_status" --arg ports "$ports" --arg fail2ban "$fail2ban_status" \
-        --arg apparmor "$apparmor_status" --arg journal "$journal_summary" --arg findings "$findings"
+        --arg apparmor "$apparmor_status" --arg journal "$journal_summary" --arg findings "$findings" \
+        --arg uuid_violations "$storage_uuid_violations" --arg ignoreip "$fail2ban_ignore" \
+        --arg loaded "$apparmor_loaded_count" --arg enforce "$apparmor_enforce_count" --arg complain "$apparmor_complain_count"
     state_update '.report.system.locale = "fr_FR.UTF-8" | .report.system.language_preference = "en_US:en" | .report.system.keyboard = "us" | .report.system.keyboard_status = $keyboard | .report.system.timezone = $timezone | .report.firewall.allowed_inbound_rules = $inbound_rules | .report.apparmor.errors = $apparmor_errors | .report.apparmor.kernel_module = $apparmor_kernel | .report.logging.critical_alerts = $critical' \
         --arg timezone "$timezone" --arg inbound_rules "$inbound_rules" --arg apparmor_errors "$apparmor_errors" --arg keyboard "$keyboard_status" \
         --arg apparmor_kernel "$apparmor_kernel" --arg critical "$journal_critical"
+    state_update '.report.system.network_listeners = $listeners' --arg listeners "${listeners_json:-non relevé}"
 
     if ((${#failures[@]})); then
         state_set_status final_audit failed

@@ -2,7 +2,7 @@
 
 generate_session_report() {
     local session_id=$1 final_status report_path technician company contact reference
-    local start_date end_date date_input infrastructure provider receiver receiver_role observations
+    local start_date end_date date_input infrastructure provider receiver receiver_role observations guide_path
     final_status=$(jq -r '.steps.final_audit.status // "not_started"' "$STATE_FILE")
     if [[ "$final_status" == succeeded ]] && jq -e '.report.general == null' "$STATE_FILE" >/dev/null; then
         prompt_text technician "Nom du technicien : "
@@ -37,11 +37,14 @@ generate_session_report() {
 
     require_command python3
     report_path="$STATE_DIR/$session_id.pdf"
+    guide_path="$STATE_DIR/${session_id}-documentation-exploitation.txt"
     local temporary_pdf="$report_path.tmp"
     if ! python3 "$SCRIPT_DIR/lib/report.py" "$STATE_FILE" "$temporary_pdf"; then
         die "La génération du rapport PDF a échoué; la session n'est pas clôturée."
     fi
     mv -f -- "$temporary_pdf" "$report_path" || die "Impossible de placer le rapport PDF final."
-    state_update '.report.pdf_path = $path | .report.pdf_generated_at = $now | .status = (if .steps.final_audit.status == "succeeded" then "complete" else .status end)' --arg path "$report_path"
+    [[ -s "$guide_path" ]] || die "Le rapport PDF est créé mais la documentation d'exploitation est absente; la session n'est pas clôturée."
+    state_update '.report.pdf_path = $path | .report.operations_guide_path = $guide | .report.pdf_generated_at = $now | .status = (if .steps.final_audit.status == "succeeded" then "complete" else .status end)' --arg path "$report_path" --arg guide "$guide_path"
     log "Rapport PDF généré : $report_path"
+    log "Documentation d'exploitation générée : $guide_path"
 }

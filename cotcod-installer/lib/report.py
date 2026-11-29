@@ -28,7 +28,7 @@ def sections(state):
     steps = state.get("steps", {})
     report = state.get("report", {})
     return [
-        ("1. INFORMATIONS GÉNÉRALES", {
+        ("INFORMATIONS GÉNÉRALES — PÉRIMÈTRE ET SESSION", {
             "Session": state.get("session_id", ""),
             "Client": preparation.get("client", "Non renseigné"),
             "Serveur": preparation.get("hostname", "Non renseigné"),
@@ -40,34 +40,41 @@ def sections(state):
             "Généré le": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
             **report.get("general", {}),
         }),
-        ("2. INSTALLATION DU SYSTÈME", {
+        ("CHAPITRES 2 À 4 — SYSTÈME ET INSTALLATION INITIALE", {
             "Distribution": host.get("pretty_name", "Non relevée"),
             "Version": host.get("version", ""),
             "Architecture": host.get("architecture", ""),
             "Noyau": report.get("kernel", "Non relevé"),
             "Hostname constaté": report.get("hostname", "Non relevé"),
             "Inventaire initial": steps.get("base_installation", {}),
+            "Vérification ISO": steps.get("iso_verification", {}),
+            "Validation Debian Stable / Ubuntu Server LTS": steps.get("supported_release", {}),
+            "Installation minimale": steps.get("minimal_installation", {}),
+            "Revue des services": steps.get("services_review", {}),
             **report.get("system", {}),
         }),
-        ("3. CONFIGURATION RÉSEAU", report.get("network", {"État": "À renseigner"})),
-        ("4. CONFIGURATION DU STOCKAGE", report.get("storage", {"État": "À renseigner"})),
-        ("5. COMPTES ADMINISTRATEURS", report.get("users", {"État": "À renseigner"})),
-        ("6. CONFIGURATION SSH", report.get("ssh", {"État": "À renseigner"})),
-        ("7. PARE-FEU", report.get("firewall", {"État": "À renseigner"})),
-        ("8. AUTHENTIFICATION MULTIFACTEUR", report.get("mfa", {"État": "À renseigner"})),
-        ("9. PROTECTION SSH (FAIL2BAN)", report.get("fail2ban", {"État": "À renseigner"})),
-        ("10. DURCISSEMENT SYSTÈME", report.get("sysctl", {"État": "À renseigner"})),
-        ("11. JOURNALISATION", report.get("logging", {"État": "À renseigner"})),
-        ("12. APPARMOR", report.get("apparmor", {"État": "À renseigner"})),
-        ("13. CONTRÔLE DE FIN D'INSTALLATION", {
+        ("CHAPITRE 5 — PARTITIONNEMENT ET STOCKAGE", report.get("storage", {"État": "À renseigner"})),
+        ("CHAPITRE 6 — CONFIGURATION RÉSEAU", report.get("network", {"État": "À renseigner"})),
+        ("CHAPITRE 7 — GESTION DES UTILISATEURS", {
+            **report.get("users", {"État": "À renseigner"}),
+            "Compte root et coffre": steps.get("root_password_vault", {}),
+        }),
+        ("CHAPITRE 8 — SÉCURISATION SSH", report.get("ssh", {"État": "À renseigner"})),
+        ("CHAPITRE 9 — AUTHENTIFICATION MULTIFACTEUR", report.get("mfa", {"État": "À renseigner"})),
+        ("CHAPITRE 10 — PARE-FEU ET FILTRAGE RÉSEAU", report.get("firewall", {"État": "À renseigner"})),
+        ("CHAPITRE 11 — PROTECTION CONTRE LA FORCE BRUTE", report.get("fail2ban", {"État": "À renseigner"})),
+        ("CHAPITRE 12 — DURCISSEMENT SYSTÈME SYSCTL", report.get("sysctl", {"État": "À renseigner"})),
+        ("CHAPITRE 13 — PROTECTION APPARMOR", report.get("apparmor", {"État": "À renseigner"})),
+        ("JOURNALISATION LOCALE", report.get("logging", {"État": "À renseigner"})),
+        ("CHAPITRE 14 — CONTRÔLE FINAL DE L'INSTALLATION", {
             "Étapes": steps,
             **report.get("final_audit", {}),
         }),
-        ("14. OBSERVATIONS", {
+        ("ANNEXE — OBSERVATIONS", {
             "Non-conformités": state.get("non_conformities", []),
             "Observations": report.get("observations", "Aucune observation saisie."),
         }),
-        ("15. VALIDATION", {
+        ("ANNEXE — VALIDATION ET SIGNATURES", {
             "Statut du protocole": "complete" if steps.get("final_audit", {}).get("status") == "succeeded" else state.get("status", "in_progress"),
             "Technicien": report.get("technician", "À compléter"),
             "Date de validation": report.get("validated_at", "À compléter"),
@@ -77,6 +84,104 @@ def sections(state):
             "Signature réception": "________________________________________",
         }),
     ]
+
+
+def make_operations_guide(state, destination):
+    preparation = state.get("preparation", {})
+    report = state.get("report", {})
+    ssh = report.get("ssh", {})
+    network = report.get("network", {})
+    administrators = preparation.get("authorized_admins", [])
+    content = f"""DOCUMENTATION D'EXPLOITATION COTCOD — SETUP ESSENTIEL
+Session : {state.get('session_id', '')}
+Client : {preparation.get('client', 'Non renseigné')}
+Serveur : {preparation.get('hostname', 'Non renseigné')}
+Rôle : {preparation.get('role', 'Non renseigné')}
+Administrateurs autorisés : {', '.join(administrators) or 'Non renseignés'}
+
+RÉSEAU
+Adresse IPv4 : {network.get('ipv4', preparation.get('ip_address', 'À renseigner'))}/{network.get('prefix', 'à renseigner')}
+Interface : {network.get('interface', 'voir rapport d’installation')}
+Passerelle : {network.get('gateway', 'à renseigner')}
+DNS : 1.1.1.1 et 1.0.0.1
+Fuseau horaire : Europe/Paris
+Configuration : {network.get('config_file', 'voir rapport d’installation')}
+
+COMPTES ET MOTS DE PASSE
+Chaque administrateur dispose d’un compte nominatif et de sudo. Les secrets root,
+TOTP et codes de récupération ne figurent pas dans ce document. Le mot de passe
+root se trouve dans le Coffre des secrets CotCod. Les Recovery Codes sont remis
+à chaque administrateur et conservés par lui seul.
+Politique locale : minimum 8 caractères, majuscule, minuscule, chiffre et caractère
+spécial; expiration 30 jours, avertissement 7 jours avant expiration.
+Pour créer un nouvel administrateur : vérifier son autorisation CotCod, appliquer
+la convention première lettre du prénom + huit premières lettres du nom, créer le
+compte nominatif, définir son mot de passe conforme, appliquer chage -M 30 -m 1 -W 7,
+l'ajouter au groupe sudo, déployer une clé ED25519, enrôler son TOTP et tester
+clé + code TOTP depuis une nouvelle session avant de lui remettre l'accès.
+
+SSH
+Port d’administration : {ssh.get('port', 'voir le rapport d’installation')}/tcp
+Fichier de configuration : /etc/ssh/sshd_config.d/99-cotcod.conf
+Authentification : clé ED25519 et TOTP; mot de passe SSH et accès root interdits.
+Vérifier la configuration : sshd -t && sshd -T
+Conserver une session active pendant toute modification et valider une nouvelle
+connexion avant de fermer la session existante.
+
+PARE-FEU
+Solution : UFW; politique entrante deny, sortante allow; IPv6 activé.
+Vérifier : ufw status verbose
+Seul le port SSH indiqué ci-dessus est autorisé en entrée.
+Toute ouverture additionnelle relève d’une validation technique CotCod préalable.
+
+FAIL2BAN
+Configuration : /etc/fail2ban/jail.d/99-cotcod.conf
+Jail : sshd; bantime 1h; findtime 10m; maxretry 5; ignoreip inclut 127.0.0.1/8 et ::1.
+État : fail2ban-client status sshd
+Journaux : journalctl -u fail2ban
+Débloquer une adresse : sudo fail2ban-client set sshd unbanip ADRESSE_IP
+Les adresses d’administration permanentes ne doivent être ajoutées à ignoreip
+qu’après validation technique dans un niveau supérieur du référentiel.
+
+SYSCTL
+Fichier CotCod : /etc/sysctl.d/99-cotcod.conf
+Vérifier : sudo sysctl --system
+Après modification autorisée : sauvegarder le fichier, le modifier, puis exécuter
+sudo sysctl --system et contrôler les valeurs avec sysctl NOM_DU_PARAMÈTRE.
+Ne pas modifier directement /etc/sysctl.conf.
+
+APPARMOR ET JOURNAUX
+État des profils : sudo aa-status
+Service : systemctl status apparmor
+Journaux AppArmor : journalctl -eu apparmor
+Journal système : journalctl -p crit..alert -b
+Rotation des journaux : logrotate; état de stockage : journalctl --disk-usage.
+
+STOCKAGE
+Volumes, UUID, capacité, type de support, systèmes de fichiers et options sont
+consignés dans le rapport PDF. Contrôler les montages avec findmnt --verify --verbose
+et les UUID avec blkid. Les changements de partitionnement ou de fstab nécessitent
+une sauvegarde préalable, un contrôle mount -a et une validation technique.
+
+MFA — RÉINITIALISATION
+1. Maintenir une session administrateur de secours ou l’accès console.
+2. Désactiver temporairement le compte concerné avec usermod -L UTILISATEUR.
+3. Supprimer l’ancien fichier : rm -f /home/UTILISATEUR/.google_authenticator.
+4. Réenrôler avec google-authenticator -t -d -f -r 3 -R 30, remettre les nouveaux codes de récupération,
+   puis tester une nouvelle connexion SSH avec clé et TOTP.
+5. Réactiver le compte avec usermod -U UTILISATEUR après validation.
+Ne jamais copier le secret TOTP ou les codes dans le rapport ou les journaux.
+
+DÉPART D'UN ADMINISTRATEUR
+Désactiver immédiatement le compte (usermod -L UTILISATEUR), retirer sa clé de
+/home/UTILISATEUR/.ssh/authorized_keys, supprimer son enrôlement TOTP, mettre à jour
+la liste des administrateurs CotCod et le Coffre des secrets, puis auditer les accès.
+
+Sauvegardes de configuration avant modification : {Path(destination).parent / 'backups' / state.get('session_id', '')}
+Rapport d'installation : {report.get('pdf_path', Path(destination).parent / (state.get('session_id', 'session') + '.pdf'))}
+"""
+    Path(destination).write_text(content, encoding="utf-8")
+    Path(destination).chmod(0o600)
 
 
 def flatten(value, prefix=""):
@@ -99,7 +204,7 @@ def flatten(value, prefix=""):
 
 
 def make_pdf(state, destination):
-    required = ("os_support", "base_installation", "services_review", "storage", "network", "users", "ssh_key_test", "ssh_password_test", "ssh", "mfa",
+    required = ("iso_verification", "supported_release", "minimal_installation", "os_support", "base_installation", "services_review", "storage", "network", "users", "root_password_vault", "ssh_key_test", "ssh_password_test", "ssh", "mfa",
                 "firewall", "external_scan", "fail2ban", "sysctl", "apparmor", "reboot_validation", "final_audit")
     steps = state.get("steps", {})
     missing = [name for name in required if steps.get(name, {}).get("status") != "succeeded"]
@@ -113,6 +218,11 @@ def make_pdf(state, destination):
         lines.append(("Étapes non validées : " + ", ".join(missing), True))
         lines.append(("Ce document ne vaut pas déclaration de conformité.", True))
         lines.append(("", False))
+    lines.append(("DOCUMENTATION D'EXPLOITATION", True))
+    lines.extend((part, False) for part in textwrap.wrap(
+        "Un fichier texte séparé accompagne ce PDF et rassemble les procédures réseau, comptes, SSH, UFW, Fail2Ban, Sysctl, AppArmor, journalisation, MFA et stockage.",
+        width=92))
+    lines.append(("", False))
     for heading, content in sections(state):
         lines.append((heading, True))
         for line in flatten(content):
@@ -164,6 +274,8 @@ def make_pdf(state, destination):
     output.extend(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n".encode())
     Path(destination).write_bytes(output)
     Path(destination).chmod(0o600)
+    guide_path = Path(destination).parent / f"{state.get('session_id', 'session')}-documentation-exploitation.txt"
+    make_operations_guide(state, guide_path)
     return missing
 
 

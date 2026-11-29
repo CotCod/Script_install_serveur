@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 
 record_manual_step() {
-    local step=$1 label evidence required_step
+    local step=$1 label evidence required_step iso_source iso_sha256 iso_date
     case "$step" in
-        os_support) label="Validation de la distribution, version LTS/Stable et adéquation à la demande (chapitres 2 à 4)" ;;
+        iso_verification) label="Vérification de la provenance, du SHA-256 et de la date de vérification de l'image ISO (chapitre 3)" ;;
+        supported_release) label="Validation que la distribution et sa version sont Debian Stable ou Ubuntu Server LTS" ;;
+        os_support) label="Validation de l'adéquation du système détecté à la demande client" ;;
+        minimal_installation) label="Validation de l'installation minimale : aucun bureau, impression ou service non nécessaire" ;;
+        root_password_vault) label="Validation de la conservation du mot de passe root dans le Coffre des secrets CotCod" ;;
         base_reboot) label="Redémarrage requis après mise à jour initiale (chapitre 4)" ;;
         services_review) label="Revue des services actifs et désactivation des services inutiles (chapitre 4)" ;;
         storage) label="Contrôle/validation du partitionnement et des montages (chapitre 5)" ;;
@@ -21,16 +25,51 @@ record_manual_step() {
     esac
 
     case "$step" in
-        os_support)
+        iso_verification)
+            prompt_text iso_source "Source officielle de téléchargement ou référence du média : "
+            while :; do
+                prompt_text iso_sha256 "SHA-256 officiel vérifié (64 caractères hexadécimaux) : "
+                [[ "$iso_sha256" =~ ^[A-Fa-f0-9]{64}$ ]] && break
+                warn "Le SHA-256 doit contenir exactement 64 caractères hexadécimaux."
+            done
+            while :; do
+                prompt_text iso_date "Date de vérification (AAAA-MM-JJ) : "
+                date -d "$iso_date" +%F >/dev/null 2>&1 && { iso_date=$(date -d "$iso_date" +%F); break; }
+                warn "Date invalide; utilisez AAAA-MM-JJ."
+            done
+            evidence="source=$iso_source; sha256=$iso_sha256; vérifiée_le=$iso_date; contrôle effectué avant installation"
+            ;;
+        supported_release|os_support)
             [[ -n "$(jq -r '.host.distribution // empty' "$STATE_FILE")" && -n "$(jq -r '.host.version // empty' "$STATE_FILE")" ]] \
                 || die "L'inventaire du système est absent."
             printf 'Système détecté : %s %s (%s)\n' "$(jq -r '.host.distribution' "$STATE_FILE")" "$(jq -r '.host.version' "$STATE_FILE")" "$(jq -r '.host.architecture' "$STATE_FILE")"
+            prompt_text evidence "Référence de vérification de prise en charge (source officielle et statut Stable/LTS) : "
+            [[ -n "$evidence" ]] || die "Une référence de validation de version est obligatoire."
+            ;;
+        minimal_installation)
+            confirm_yes_no "Confirmez-vous : installation minimale, sans interface graphique, serveur d'impression, serveur multimédia ni service métier ?" \
+                || die "Le système ne respecte pas le profil minimal; corrigez-le avant de poursuivre."
+            prompt_text evidence "Services non nécessaires supprimés et composants conservés (référence) : "
+            [[ -n "$evidence" ]] || die "Consignez les services examinés."
+            ;;
+        root_password_vault)
+            confirm_yes_no "Le mot de passe root est-il défini, réservé au dépannage local et enregistré dans le Coffre des secrets CotCod ?" \
+                || die "La gestion du compte root doit être régularisée avant de poursuivre."
+            evidence="mot de passe root conservé dans le Coffre des secrets CotCod; aucun secret n'a été saisi dans l'installateur"
             ;;
         storage)
             [[ "$(jq -r '.steps.base_installation.status // ""' "$STATE_FILE")" == succeeded ]] \
                 || die "Terminez l'installation initiale avant de valider le stockage."
             [[ "$(jq -r '.steps.storage.audit_status // ""' "$STATE_FILE")" == inspected ]] \
                 || die "Lancez d'abord l'inventaire avec --inspect-storage."
+            [[ "$(jq -r '.steps.storage.mount_a.status // ""' "$STATE_FILE")" == succeeded ]] \
+                || die "Le contrôle mount -a n'a pas réussi."
+            prompt_text evidence "Schéma adapté au rôle, capacité/type, UUID, options noexec/nosuid/nodev ou justification des exceptions : "
+            [[ -n "$evidence" ]] || die "La justification et les caractéristiques du stockage sont obligatoires."
+            ;;
+        root_password_vault)
+            [[ "$(jq -r '.steps.users.status // ""' "$STATE_FILE")" == succeeded ]] \
+                || die "Configurez d'abord les comptes administrateurs."
             ;;
         services_review)
             [[ "$(jq -r '.steps.base_installation.status // ""' "$STATE_FILE")" == succeeded ]] \
@@ -112,7 +151,14 @@ record_manual_step() {
     printf 'Ne confirmez qu’après avoir réalisé et vérifié ce contrôle.\n'
     confirm_yes_no "Consigner la réussite de ce contrôle ?" \
         || die "Validation annulée."
-    prompt_text evidence "Note ou référence de preuve (sans secret) : "
+    if [[ -z "$evidence" ]]; then prompt_text evidence "Note ou référence de preuve (sans secret) : "; fi
     state_record_manual_step "$step" "$evidence"
+    if [[ "$step" == supported_release || "$step" == os_support ]]; then
+        state_update '.steps.os_support.status = "succeeded" | .steps.supported_release.status = "succeeded" | .steps.supported_release.evidence = $evidence' --arg evidence "$evidence"
+    fi
+    if [[ "$step" == iso_verification ]]; then
+        state_update '.steps.iso_verification = {status:"succeeded", completion_type:"technician_attestation", source:$source, sha256:$sha256, verified_at:$verified, evidence:$evidence, completed_at:$now}' \
+            --arg source "$iso_source" --arg sha256 "$iso_sha256" --arg verified "$iso_date" --arg evidence "$evidence"
+    fi
     log "Étape manuelle '$step' consignée comme validée par le technicien."
 }
