@@ -41,7 +41,7 @@ base_prepare() {
 
     source /etc/os-release
     packages=(vim curl wget sudo net-tools bash-completion htop unzip ufw fail2ban \
-        apparmor apparmor-utils rsync logrotate ca-certificates locales)
+        apparmor apparmor-utils rsync logrotate ca-certificates locales console-setup)
     [[ "${ID:-}" != debian ]] || packages+=(resolvconf)
 
     hostname=$(hostnamectl --static 2>/dev/null || hostname)
@@ -112,7 +112,7 @@ base_apply() {
     current_hostname=$(hostnamectl --static 2>/dev/null || hostname)
 
     packages=(vim curl wget sudo net-tools bash-completion htop unzip ufw fail2ban \
-        apparmor apparmor-utils rsync logrotate ca-certificates locales)
+        apparmor apparmor-utils rsync logrotate ca-certificates locales console-setup)
     source /etc/os-release
     [[ "${ID:-}" != debian ]] || packages+=(resolvconf)
 
@@ -149,9 +149,9 @@ base_apply() {
     if ! grep -qE '^[[:space:]]*fr_FR.UTF-8[[:space:]]+UTF-8([[:space:]]|$)' /etc/locale.gen; then
         printf '\nfr_FR.UTF-8 UTF-8\n' >> /etc/locale.gen
     fi
-    locale-gen fr_FR.UTF-8 || { state_set_status base_system_configuration failed; die "La génération de fr_FR.UTF-8 a échoué."; }
     unset LANGUAGE LC_ALL
-    update-locale --no-checks LANG=fr_FR.UTF-8 LANGUAGE=en_US:en LC_ALL \
+    locale-gen fr_FR.UTF-8 || { state_set_status base_system_configuration failed; die "La génération de fr_FR.UTF-8 a échoué."; }
+    update-locale --no-checks LANG=fr_FR.UTF-8 LANGUAGE=en_US:en \
         || { state_set_status base_system_configuration failed; die "Impossible de définir la locale française."; }
     local keyboard_tmp
     keyboard_tmp=$(mktemp /etc/default/.keyboard.cotcod.XXXXXX)
@@ -178,9 +178,7 @@ base_apply() {
     chmod 644 "$keyboard_tmp"
     chown root:root "$keyboard_tmp"
     mv -f -- "$keyboard_tmp" /etc/default/keyboard
-    if ! localectl set-keymap us; then
-        warn "localectl ne peut pas modifier le clavier actif dans cet environnement; /etc/default/keyboard est configuré pour us et sera utilisé par la configuration console au démarrage."
-    fi
+    setupcon || { state_set_status base_system_configuration failed; die "Impossible d'appliquer la disposition console US à partir de /etc/default/keyboard. Vérifiez console-setup et la console système."; }
     timedatectl set-timezone Europe/Paris || { state_set_status base_system_configuration failed; die "Impossible de définir le fuseau Europe/Paris."; }
     state_update '.steps.base_system_configuration = {status:"succeeded", hostname:$hostname, locale:"fr_FR.UTF-8", keyboard:"us", timezone:"Europe/Paris", configured_at:$now} | .report.system.hostname_requested=$hostname | .report.system.locale="fr_FR.UTF-8" | .report.system.keyboard="us" | .report.system.timezone="Europe/Paris"' \
         --arg hostname "$target_hostname"

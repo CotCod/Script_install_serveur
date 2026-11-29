@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 
 record_manual_step() {
-    local step=$1 label evidence required_step iso_source iso_algorithm iso_checksum iso_date expected_length
+    local step=$1 label evidence="" required_step iso_source iso_algorithm iso_checksum iso_date expected_length iso_path calculated_checksum reference_checksum iso_default iso_candidate disabled_services retained_services iso_index
+    local -a iso_candidates=()
     case "$step" in
         iso_verification) label="Vérification de la provenance, de l'empreinte de contrôle et de la date de l'image ISO (chapitre 3)" ;;
         supported_release) label="Validation que la distribution et sa version sont Debian Stable ou Ubuntu Server LTS" ;;
@@ -26,7 +27,25 @@ record_manual_step() {
 
     case "$step" in
         iso_verification)
-            prompt_text iso_source "Source officielle de téléchargement ou référence du média : "
+            local distro version arch
+            distro=$(jq -r '.host.distribution // "unknown"' "$STATE_FILE")
+            version=$(jq -r '.host.version // "unknown"' "$STATE_FILE")
+            arch=$(jq -r '.host.architecture // "amd64"' "$STATE_FILE")
+            if [[ "$distro" == debian ]]; then
+                iso_default="https://cdimage.debian.org/debian-cd/current/$arch/iso-cd/SHA512SUMS"
+            elif [[ "$distro" == ubuntu ]]; then
+                iso_default="https://releases.ubuntu.com/$version/SHA256SUMS"
+            else
+                iso_default=""
+            fi
+            [[ -z "$iso_default" ]] || printf 'Manifeste officiel suggéré pour %s %s (%s) : %s\n' "$distro" "$version" "$arch" "$iso_default"
+            iso_source=$iso_default
+            if [[ -n "$iso_default" ]]; then
+                read -r -p "Manifeste officiel (Entrée accepte l’URL suggérée) [$iso_default] : " iso_source || die "Lecture interrompue."
+                iso_source=${iso_source:-$iso_default}
+            else
+                prompt_text iso_source "URL du manifeste officiel (et de sa signature) ou référence du média : "
+            fi
             while :; do
                 prompt_text iso_algorithm "Algorithme du checksum officiel (SHA-256 ou SHA-512) : "
                 iso_algorithm=${iso_algorithm^^}
@@ -36,17 +55,61 @@ record_manual_step() {
                     *) warn "Choisissez SHA-256 ou SHA-512, selon le manifeste officiel de la distribution." ;;
                 esac
             done
+            local nullglob_was_set=false
+            shopt -q nullglob && nullglob_was_set=true
+            shopt -s nullglob
+            iso_candidates=(/media/*/*.iso /mnt/*.iso /mnt/*/*.iso /home/*/Downloads/*.iso /root/Downloads/*.iso "$PWD"/*.iso)
+            [[ "$nullglob_was_set" == true ]] || shopt -u nullglob
+            iso_path=""
+            if ((${#iso_candidates[@]} == 1)); then
+                iso_path=${iso_candidates[0]}
+                printf 'ISO détectée : %s\n' "$iso_path"
+            elif ((${#iso_candidates[@]} > 1)); then
+                printf 'Plusieurs ISO détectées :\n'
+                for iso_index in "${!iso_candidates[@]}"; do printf '  %s) %s\n' "$((iso_index + 1))" "${iso_candidates[$iso_index]}"; done
+                while :; do
+                    prompt_value iso_index "Numéro de l’ISO à vérifier (0 pour contrôle sur le poste technicien) : "
+                    [[ "$iso_index" == 0 ]] && break
+                    if [[ "$iso_index" =~ ^[0-9]+$ ]] && ((iso_index >= 1 && iso_index <= ${#iso_candidates[@]})); then
+                        iso_path=${iso_candidates[$((iso_index - 1))]}
+                        break
+                    fi
+                    warn "Choisissez un numéro de la liste ou 0 pour le contrôle externe."
+                done
+            else
+                printf 'Aucune ISO trouvée sur le serveur; la comparaison utilisera l’empreinte calculée sur le poste technicien.\n'
+            fi
+            calculated_checksum=""
+            if [[ -n "$iso_path" ]]; then
+                [[ -f "$iso_path" && -r "$iso_path" ]] || die "Le fichier ISO indiqué est absent ou illisible : $iso_path"
+                case "$iso_algorithm" in
+                    SHA-256) calculated_checksum=$(sha256sum -- "$iso_path" | awk '{print $1}') ;;
+                    SHA-512) calculated_checksum=$(sha512sum -- "$iso_path" | awk '{print $1}') ;;
+                esac
+                printf 'Empreinte calculée localement (%s) : %s\n' "$iso_algorithm" "$calculated_checksum"
+            fi
             while :; do
-                prompt_text iso_checksum "$iso_algorithm officiel (64 caractères hexadécimaux pour SHA-256, 128 pour SHA-512) : "
-                [[ "$iso_checksum" =~ ^[A-Fa-f0-9]+$ && ${#iso_checksum} -eq $expected_length ]] && break
+                prompt_text reference_checksum "Empreinte attendue indiquée dans le manifeste officiel ($expected_length caractères hexadécimaux) : "
+                [[ "$reference_checksum" =~ ^[A-Fa-f0-9]+$ && ${#reference_checksum} -eq $expected_length ]] && break
                 warn "$iso_algorithm doit contenir exactement $expected_length caractères hexadécimaux."
             done
+            if [[ -n "$calculated_checksum" ]]; then
+                [[ "${calculated_checksum,,}" == "${reference_checksum,,}" ]] || die "L’empreinte calculée de l’ISO ne correspond pas au manifeste officiel; n’utilisez pas cette image."
+                iso_checksum=$calculated_checksum
+            else
+                while :; do
+                    prompt_text iso_checksum "Empreinte calculée sur le poste technicien ($expected_length caractères hexadécimaux) : "
+                    [[ "$iso_checksum" =~ ^[A-Fa-f0-9]+$ && ${#iso_checksum} -eq $expected_length ]] && break
+                    warn "$iso_algorithm doit contenir exactement $expected_length caractères hexadécimaux."
+                done
+                [[ "${iso_checksum,,}" == "${reference_checksum,,}" ]] || die "L’empreinte du poste technicien ne correspond pas à celle du manifeste officiel."
+            fi
             while :; do
                 prompt_text iso_date "Date de vérification (AAAA-MM-JJ) : "
                 date -d "$iso_date" +%F >/dev/null 2>&1 && { iso_date=$(date -d "$iso_date" +%F); break; }
                 warn "Date invalide; utilisez AAAA-MM-JJ."
             done
-            evidence="source=$iso_source; algorithme=$iso_algorithm; checksum=$iso_checksum; vérifiée_le=$iso_date; checksum comparé au manifeste officiel signé avant installation"
+            evidence="source=$iso_source; algorithme=$iso_algorithm; empreinte_attendue=$reference_checksum; empreinte_vérifiée=$iso_checksum; méthode=$( [[ -n "$calculated_checksum" ]] && printf local_iso || printf poste_technicien ); ISO=${iso_path:-absente_du_serveur}; vérifiée_le=$iso_date; empreinte correspondante au manifeste officiel"
             ;;
         supported_release|os_support)
             [[ -n "$(jq -r '.host.distribution // empty' "$STATE_FILE")" && -n "$(jq -r '.host.version // empty' "$STATE_FILE")" ]] \
@@ -56,10 +119,17 @@ record_manual_step() {
             [[ -n "$evidence" ]] || die "Une référence de validation de version est obligatoire."
             ;;
         minimal_installation)
-            confirm_yes_no "Confirmez-vous : installation minimale, sans interface graphique, serveur d'impression, serveur multimédia ni service métier ?" \
-                || die "Le système ne respecte pas le profil minimal; corrigez-le avant de poursuivre."
-            prompt_text evidence "Services non nécessaires supprimés et composants conservés (référence) : "
-            [[ -n "$evidence" ]] || die "Consignez les services examinés."
+            local running_services installed_components removed_services retained_services
+            running_services=$(systemctl list-units --type=service --state=running --no-legend --no-pager 2>/dev/null || true)
+            installed_components=$(dpkg-query -W -f='${binary:Package}\t${db:Status-Status}\n' 2>/dev/null | awk '$2=="installed" && $1 ~ /^(task-.*desktop|gnome|kde|plasma|xfce|cups|samba|apache2|nginx|mysql|mariadb|postgresql|docker|podman|plexmediaserver|jellyfin)/ {print $1}' | paste -sd, -)
+            printf 'Services actuellement actifs :\n%s\n' "${running_services:-aucun service actif détecté}"
+            printf 'Composants graphiques, impression, partage ou applicatifs détectés : %s\n' "${installed_components:-aucun paquet détecté dans ces catégories}"
+            prompt_text removed_services "Services inutiles réellement arrêtés/désactivés (ou aucun) : "
+            prompt_text retained_services "Services/composants conservés avec leur justification (ou aucun) : "
+            [[ -n "$removed_services" && -n "$retained_services" ]] || die "Renseignez les deux listes; utilisez explicitement 'aucun' lorsqu’elles sont vides."
+            confirm_yes_no "Après examen, confirmez-vous que seuls les services nécessaires au rôle du serveur restent actifs ?" \
+                || die "Le profil minimal n'est pas validé."
+            evidence="services_actifs_avant=$running_services; composants_installés_ciblés=${installed_components:-aucun}; services_arrêtés_désactivés=$removed_services; services_composants_conservés_justification=$retained_services"
             ;;
         root_password_vault)
             confirm_yes_no "Le mot de passe root est-il défini, réservé au dépannage local et enregistré dans le Coffre des secrets CotCod ?" \
@@ -90,7 +160,10 @@ record_manual_step() {
                 || die "Impossible de relever les services actifs après installation."
             state_update '.steps.base_installation.inventory.running_services_after_install = $services | .report.system.running_services_after_install = $services' --arg services "$running_services"
             printf 'Services actifs après installation :\n%s\n' "$running_services"
-            printf 'Désactivez et arrêtez après examen les services inutiles, puis attestez la revue.\n'
+            prompt_text disabled_services "Services inutiles arrêtés et désactivés (ou aucun) : "
+            prompt_text retained_services "Services actifs conservés avec justification (ou aucun) : "
+            [[ -n "$disabled_services" && -n "$retained_services" ]] || die "Renseignez les services arrêtés et conservés; utilisez 'aucun' si nécessaire."
+            evidence="services_actifs_apres_installation=$running_services; services_arrêtés_désactivés=$disabled_services; services_conservés_justification=$retained_services"
             ;;
         base_reboot)
             [[ "$(jq -r '.steps.base_reboot.status // ""' "$STATE_FILE")" == required ]] || die "Aucun redémarrage initial n'est requis dans cette session."
@@ -166,8 +239,9 @@ record_manual_step() {
         state_update '.steps.os_support.status = "succeeded" | .steps.supported_release.status = "succeeded" | .steps.supported_release.evidence = $evidence' --arg evidence "$evidence"
     fi
     if [[ "$step" == iso_verification ]]; then
-        state_update '.steps.iso_verification = {status:"succeeded", completion_type:"technician_attestation", source:$source, algorithm:$algorithm, checksum:$checksum, verified_at:$verified, evidence:$evidence, completed_at:$now}' \
-            --arg source "$iso_source" --arg algorithm "$iso_algorithm" --arg checksum "$iso_checksum" --arg verified "$iso_date" --arg evidence "$evidence"
+        state_update '.steps.iso_verification = {status:"succeeded", completion_type:"checksum_comparison", source:$source, algorithm:$algorithm, checksum:$checksum, reference_checksum:$reference, calculation_method:$method, iso_path:$iso_path, verified_at:$verified, evidence:$evidence, completed_at:$now}' \
+            --arg source "$iso_source" --arg algorithm "$iso_algorithm" --arg checksum "$iso_checksum" --arg reference "$reference_checksum" \
+            --arg method "$( [[ -n "$calculated_checksum" ]] && printf local_iso || printf poste_technicien )" --arg iso_path "${iso_path:-}" --arg verified "$iso_date" --arg evidence "$evidence"
     fi
     log "Étape manuelle '$step' consignée comme validée par le technicien."
 }

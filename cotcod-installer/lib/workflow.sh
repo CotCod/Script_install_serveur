@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 collect_preparation() {
-    local session_id=$1 client hostname ip role criticality admins detected_ip choice admin_index other_index
+    local session_id=$1 client hostname hostname_prefix instance ip role criticality admins detected_ip choice admin_index other_index
     local -a admin_list
     while :; do
         prompt_value client "Nom du client : "
@@ -13,11 +13,15 @@ collect_preparation() {
         [[ "$role" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] && break
         warn "Rôle invalide : utilisez 1 à 32 minuscules, chiffres ou tirets."
     done
+    hostname_prefix="srv-${client}-${role}"
+    printf 'Nom proposé : %sXX\n' "$hostname_prefix"
     while :; do
-        prompt_value hostname "Nom du serveur (srv-${client}-${role}XX) : "
-        [[ "$hostname" =~ ^srv-${client}-${role}[0-9]{2}$ ]] && break
-        warn "Nom de serveur invalide : il doit respecter srv-${client}-${role} suivi de deux chiffres."
+        prompt_value instance "Numéro d’instance (deux chiffres) : "
+        [[ "$instance" =~ ^[0-9]{2}$ ]] && break
+        warn "Numéro invalide : saisissez exactement deux chiffres (00 à 99)."
     done
+    hostname="${hostname_prefix}${instance}"
+    printf 'Nom du serveur retenu : %s\n' "$hostname"
 
     detected_ip=$(detect_primary_ipv4) || detected_ip=
     if [[ -n "$detected_ip" ]]; then

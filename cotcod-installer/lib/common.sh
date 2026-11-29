@@ -51,7 +51,7 @@ dependency_package_for() {
         bash) printf bash ;;
         blkid|findmnt|lsblk|mount|runuser) printf util-linux ;;
         chage|passwd|useradd|usermod|chpasswd) printf passwd ;;
-        cat|chmod|chown|cp|cut|date|df|dirname|head|install|mkdir|mktemp|mv|nproc|numfmt|paste|rm|shuf|stat|timeout|tr|uname) printf coreutils ;;
+        cat|chmod|chown|cp|cut|date|df|dirname|head|install|mkdir|mktemp|mv|nproc|numfmt|paste|rm|sha256sum|sha512sum|shuf|stat|timeout|tr|uname) printf coreutils ;;
         dpkg|dpkg-query) printf dpkg ;;
         fail2ban-client) printf fail2ban ;;
         find) printf findutils ;;
@@ -72,6 +72,7 @@ dependency_package_for() {
         sed) printf sed ;;
         ssh-keygen) printf openssh-client ;;
         sshd) printf openssh-server ;;
+        setupcon) printf console-setup ;;
         sudo|visudo) printf sudo ;;
         tar) printf tar ;;
         ufw) printf ufw ;;
@@ -109,7 +110,7 @@ ensure_required_commands() {
         fail2ban-client find findmnt free getent google-authenticator grep head hostname
         hostnamectl iconv id install ip jq journalctl locale locale-gen localectl lsblk mount mktemp
         mkdir mv nproc numfmt passwd paste python3 rm runuser sed shuf ss sshd ssh-keygen stat sudo tr
-        sysctl systemctl systemd-run tar timedatectl timeout ufw uname update-locale useradd
+        sha256sum sha512sum sysctl systemctl systemd-run tar timedatectl timeout ufw uname update-locale useradd
         usermod chpasswd visudo aa-enforce aa-status
     )
     required_commands+=(ping)

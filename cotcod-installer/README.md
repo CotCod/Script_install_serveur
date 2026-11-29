@@ -21,10 +21,12 @@ scan externe, test Fail2Ban et redémarrages. Il demande une confirmation et une
 note de preuve pour ces contrôles.
 
 La vérification du média ISO et la validation du statut Stable/LTS sont aussi
-consignées au début du parcours. Comme le système est déjà démarré, le technicien
-fournit la source officielle, l'algorithme et l'empreinte vérifiée (SHA-256 ou
-SHA-512, selon le manifeste de l'éditeur), ainsi que la date. Aucun chemin de
-fichier ISO n'est demandé sur le serveur.
+consignées au début du parcours. Le script propose le manifeste officiel selon
+la distribution détectée. Si une ISO est présente dans `/media`, `/mnt`, le
+dossier `Downloads` d’un compte ou le dossier courant, son empreinte SHA-256 ou SHA-512 est calculée localement et
+comparée à celle du manifeste. Sinon, le technicien peut saisir l'empreinte
+calculée sur son poste; le script la compare à la valeur attendue du manifeste.
+La vérification de la signature du manifeste reste attestée par le technicien.
 
 Si l’assistant demande un redémarrage, redémarrez le serveur puis relancez la
 même commande. La dernière session inachevée est reprise automatiquement. Pour
@@ -48,11 +50,13 @@ Un accès console doit rester disponible pendant les changements réseau et SSH.
 Le parcours effectue, dans l’ordre :
 
 1. Détection de Debian/Ubuntu, version et architecture; collecte du client, du
-   rôle, du hostname, de l’IPv4 principale et des comptes administrateurs.
+   rôle, du numéro d’instance (le hostname `srv-client-rôleXX` est proposé),
+   de l’IPv4 principale et des comptes administrateurs.
 2. Inventaire puis mise à jour du système, installation des outils CotCod,
    configuration du hostname, de la locale française (`LANG=fr_FR.UTF-8`,
    `LANGUAGE=en_US:en`), du clavier et du fuseau horaire.
-3. Attestation d'une installation minimale et revue des services actifs.
+3. Inventaire des services actifs et composants serveur détectés, puis saisie
+   distincte des services désactivés et des services conservés avec justification.
 4. Inventaire des disques, UUID, systèmes de fichiers, types de supports et
    options; contrôle `findmnt --verify`, puis test confirmé `mount -a`.
 5. Configuration réseau IPv4 statique avec retour arrière programmé, tests
@@ -68,10 +72,9 @@ Le parcours effectue, dans l’ordre :
    rapport PDF et documentation d'exploitation texte dans le répertoire d'état
    (par défaut `/var/lib/cotcod-installer`).
 
-L’installateur intervient sur un système d’exploitation déjà installé; il ne
-demande donc pas le chemin d’une image ISO qui n’est généralement pas présente
-sur le serveur. La distribution, la version et l’architecture sont détectées
-automatiquement.
+L’installateur intervient sur un système d’exploitation déjà installé. La
+distribution, la version et l’architecture sont détectées automatiquement;
+le chemin d’une ISO est facultatif.
 
 Le rapport PDF est marqué provisoire tant que l’audit final n’a pas réussi. La
 session n’est clôturée qu’après génération du rapport et du guide d’exploitation
