@@ -42,6 +42,60 @@ confirm_yes_no() {
     done
 }
 
+apt_repair_official_sources() {
+    local helper="${SCRIPT_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}/lib/apt-sources.py"
+    [[ -f "$helper" ]] || { warn "Le module de vérification des dépôts APT est absent : $helper"; return 1; }
+    log "Vérification des miroirs officiels Debian/Ubuntu configurés."
+    python3 "$helper"
+}
+
+apt_update_strict() {
+    local output status
+    apt_repair_official_sources || return 1
+    output=$(mktemp /tmp/cotcod-apt-update.XXXXXX) || { warn "Impossible de créer un journal temporaire pour APT."; return 1; }
+    log "Actualisation des index APT (les erreurs de dépôt interrompent l'installation)."
+    if apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=0 update >"$output" 2>&1; then
+        status=0
+    else
+        status=$?
+    fi
+    cat "$output"
+    if ((status == 0)) && ! grep -Eqi '^(W: )?(Failed to fetch|Some index files failed to download)' "$output"; then
+        rm -f -- "$output"
+        return 0
+    fi
+    if grep -Eqi 'Temporary failure resolving|Could not resolve|Name or service not known|Temporary failure in name resolution' "$output"; then
+        rm -f -- "$output"
+        warn "APT ne peut pas résoudre le nom d’un dépôt. Vérifiez la configuration DNS (/etc/resolv.conf ou systemd-resolved) et l’accès réseau, puis relancez l’installateur. Les index APT périmés ne seront pas utilisés."
+        return 1
+    fi
+    rm -f -- "$output"
+    warn "Échec de l'actualisation des index APT (code $status); les index incomplets ou périmés ne seront pas utilisés. Vérifiez les dépôts et la connectivité avant de relancer."
+    return 1
+}
+
+apt_run_logged() {
+    local description=$1 output status
+    shift
+    output=$(mktemp /tmp/cotcod-apt-command.XXXXXX) || { warn "Impossible de créer un journal temporaire pour APT."; return 1; }
+    log "Exécution APT : $description."
+    if "$@" >"$output" 2>&1; then
+        cat "$output"
+        rm -f -- "$output"
+        return 0
+    else
+        status=$?
+    fi
+    cat "$output"
+    if grep -Eqi 'Temporary failure resolving|Could not resolve|Name or service not known|Temporary failure in name resolution' "$output"; then
+        rm -f -- "$output"
+        warn "Échec de $description : les dépôts APT ne sont pas joignables par DNS. Corrigez le DNS et l’accès réseau, puis relancez l’installateur."
+        return "${status:-1}"
+    fi
+    rm -f -- "$output"
+    return "$status"
+}
+
 dependency_package_for() {
     case "$1" in
         apt|apt-get) printf apt ;;
@@ -90,9 +144,9 @@ install_dependency_packages() {
         || die "Installation des dépendances annulée; le parcours n'a pas commencé."
 
     log "Actualisation des index APT avant l'installation des dépendances."
-    apt-get update || die "Échec d'apt-get update; les dépendances n'ont pas été installées."
+    apt_update_strict || die "Échec de l'actualisation APT; les dépendances n'ont pas été installées."
     log "Installation groupée des dépendances : ${packages[*]}"
-    apt-get install -y --no-install-recommends "${packages[@]}" \
+    apt_run_logged "l'installation groupée des dépendances" apt-get install -y --no-install-recommends "${packages[@]}" \
         || die "Échec de l'installation groupée des dépendances."
 }
 

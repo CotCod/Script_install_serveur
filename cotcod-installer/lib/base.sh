@@ -118,7 +118,7 @@ base_apply() {
 
     state_set_status base_installation in_progress
     state_set_status base_apt_update running
-    if apt-get update; then
+    if apt_update_strict; then
         state_set_status base_apt_update succeeded
     else
         state_set_status base_apt_update failed
@@ -126,7 +126,7 @@ base_apply() {
     fi
 
     state_set_status base_full_upgrade running
-    if apt-get full-upgrade -y; then
+    if apt_run_logged "la mise à niveau complète du système" apt-get full-upgrade -y; then
         state_set_status base_full_upgrade succeeded
     else
         state_set_status base_full_upgrade failed
@@ -134,7 +134,7 @@ base_apply() {
     fi
 
     state_set_status base_packages running
-    if apt-get install -y --no-install-recommends "${packages[@]}"; then
+    if apt_run_logged "l'installation des outils CotCod (${packages[*]})" apt-get install -y --no-install-recommends "${packages[@]}"; then
         state_set_status base_packages succeeded
     else
         state_set_status base_packages failed

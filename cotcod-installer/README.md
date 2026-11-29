@@ -40,6 +40,13 @@ Au démarrage, l’assistant vérifie les commandes requises pour l’ensemble d
 parcours. S’il en manque, il regroupe leurs paquets APT et les installe avant
 de commencer, après une confirmation `[Y/n]` (Entrée accepte l’installation).
 Il choisit les paquets réseau selon la distribution détectée.
+L’installation des outils nécessite un accès réseau fonctionnel et la résolution
+DNS des dépôts configurés. Avant l’actualisation APT, l’assistant teste les
+miroirs officiels Debian/Ubuntu et peut remplacer un miroir officiel inaccessible
+par un miroir officiel vérifié; les fichiers sources sont sauvegardés au préalable.
+Les dépôts tiers ne sont pas modifiés. Si aucun miroir officiel n’est accessible,
+l’assistant interrompt l’étape au lieu de continuer avec des index périmés et
+indique de vérifier le DNS et la connectivité avant de relancer.
 
 Les confirmations des actions et des contrôles utilisent `[Y/n]` : Entrée ou
 `Y` accepte, `n` annule. L’assistant ne redémarre jamais la machine de lui-même.
