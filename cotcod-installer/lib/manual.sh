@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 
 record_manual_step() {
-    local step=$1 label evidence required_step iso_source iso_sha256 iso_date
+    local step=$1 label evidence required_step iso_source iso_algorithm iso_checksum iso_date expected_length
     case "$step" in
-        iso_verification) label="Vérification de la provenance, du SHA-256 et de la date de vérification de l'image ISO (chapitre 3)" ;;
+        iso_verification) label="Vérification de la provenance, de l'empreinte de contrôle et de la date de l'image ISO (chapitre 3)" ;;
         supported_release) label="Validation que la distribution et sa version sont Debian Stable ou Ubuntu Server LTS" ;;
         os_support) label="Validation de l'adéquation du système détecté à la demande client" ;;
         minimal_installation) label="Validation de l'installation minimale : aucun bureau, impression ou service non nécessaire" ;;
@@ -28,16 +28,25 @@ record_manual_step() {
         iso_verification)
             prompt_text iso_source "Source officielle de téléchargement ou référence du média : "
             while :; do
-                prompt_text iso_sha256 "SHA-256 officiel vérifié (64 caractères hexadécimaux) : "
-                [[ "$iso_sha256" =~ ^[A-Fa-f0-9]{64}$ ]] && break
-                warn "Le SHA-256 doit contenir exactement 64 caractères hexadécimaux."
+                prompt_text iso_algorithm "Algorithme du checksum officiel (SHA-256 ou SHA-512) : "
+                iso_algorithm=${iso_algorithm^^}
+                case "$iso_algorithm" in
+                    SHA-256|SHA256) iso_algorithm=SHA-256; expected_length=64; break ;;
+                    SHA-512|SHA512) iso_algorithm=SHA-512; expected_length=128; break ;;
+                    *) warn "Choisissez SHA-256 ou SHA-512, selon le manifeste officiel de la distribution." ;;
+                esac
+            done
+            while :; do
+                prompt_text iso_checksum "$iso_algorithm officiel (64 caractères hexadécimaux pour SHA-256, 128 pour SHA-512) : "
+                [[ "$iso_checksum" =~ ^[A-Fa-f0-9]+$ && ${#iso_checksum} -eq $expected_length ]] && break
+                warn "$iso_algorithm doit contenir exactement $expected_length caractères hexadécimaux."
             done
             while :; do
                 prompt_text iso_date "Date de vérification (AAAA-MM-JJ) : "
                 date -d "$iso_date" +%F >/dev/null 2>&1 && { iso_date=$(date -d "$iso_date" +%F); break; }
                 warn "Date invalide; utilisez AAAA-MM-JJ."
             done
-            evidence="source=$iso_source; sha256=$iso_sha256; vérifiée_le=$iso_date; contrôle effectué avant installation"
+            evidence="source=$iso_source; algorithme=$iso_algorithm; checksum=$iso_checksum; vérifiée_le=$iso_date; checksum comparé au manifeste officiel signé avant installation"
             ;;
         supported_release|os_support)
             [[ -n "$(jq -r '.host.distribution // empty' "$STATE_FILE")" && -n "$(jq -r '.host.version // empty' "$STATE_FILE")" ]] \
@@ -157,8 +166,8 @@ record_manual_step() {
         state_update '.steps.os_support.status = "succeeded" | .steps.supported_release.status = "succeeded" | .steps.supported_release.evidence = $evidence' --arg evidence "$evidence"
     fi
     if [[ "$step" == iso_verification ]]; then
-        state_update '.steps.iso_verification = {status:"succeeded", completion_type:"technician_attestation", source:$source, sha256:$sha256, verified_at:$verified, evidence:$evidence, completed_at:$now}' \
-            --arg source "$iso_source" --arg sha256 "$iso_sha256" --arg verified "$iso_date" --arg evidence "$evidence"
+        state_update '.steps.iso_verification = {status:"succeeded", completion_type:"technician_attestation", source:$source, algorithm:$algorithm, checksum:$checksum, verified_at:$verified, evidence:$evidence, completed_at:$now}' \
+            --arg source "$iso_source" --arg algorithm "$iso_algorithm" --arg checksum "$iso_checksum" --arg verified "$iso_date" --arg evidence "$evidence"
     fi
     log "Étape manuelle '$step' consignée comme validée par le technicien."
 }

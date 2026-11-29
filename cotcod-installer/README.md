@@ -22,8 +22,9 @@ note de preuve pour ces contrôles.
 
 La vérification du média ISO et la validation du statut Stable/LTS sont aussi
 consignées au début du parcours. Comme le système est déjà démarré, le technicien
-fournit la source officielle, le SHA-256 vérifié et la date depuis son poste
-d'installation; aucun chemin de fichier ISO n'est demandé sur le serveur.
+fournit la source officielle, l'algorithme et l'empreinte vérifiée (SHA-256 ou
+SHA-512, selon le manifeste de l'éditeur), ainsi que la date. Aucun chemin de
+fichier ISO n'est demandé sur le serveur.
 
 Si l’assistant demande un redémarrage, redémarrez le serveur puis relancez la
 même commande. La dernière session inachevée est reprise automatiquement. Pour

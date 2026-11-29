@@ -95,7 +95,7 @@ run_installation_workflow() {
     printf 'L’assistant conserve sa progression. Après un redémarrage demandé, relancez simplement : sudo ./cotcod-installer.sh\n\n'
     preflight
 
-    workflow_attest iso_verification "Depuis le poste d'installation, comparez le SHA-256 du média à la somme publiée par l'éditeur. Le script demandera source, empreinte et date; aucun chemin ISO n'est requis sur le serveur."
+    workflow_attest iso_verification "Depuis le poste d'installation, comparez l'empreinte SHA-256 ou SHA-512 du média au manifeste officiel signé. Le script demandera la source, l'algorithme, l'empreinte et la date; aucun chemin ISO n'est requis sur le serveur."
     workflow_attest supported_release "Vérifiez la version détectée sur la page officielle Debian/Ubuntu et confirmez qu'elle est Stable ou Ubuntu Server LTS prise en charge."
     workflow_attest minimal_installation "Confirmez que l'installation initiale est minimale et n'inclut ni bureau, ni impression, ni multimédia, ni service métier."
 
