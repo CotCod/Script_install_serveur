@@ -1,20 +1,111 @@
 #!/usr/bin/env bash
 
+ssh_socket_activation_present() {
+    local socket_state
+    systemctl is-active --quiet ssh.socket && return 0
+    socket_state=$(systemctl is-enabled ssh.socket 2>/dev/null || true)
+    [[ "$socket_state" == enabled || "$socket_state" == enabled-runtime ]]
+}
+
+ssh_validate_config() {
+    install -d -o root -g root -m 0755 /run/sshd \
+        || die "Impossible de préparer /run/sshd pour la validation OpenSSH."
+    sshd -t
+}
+
+ssh_enable_initial_service() {
+    if ssh_socket_activation_present; then
+        systemctl enable ssh.socket || return 1
+        systemctl daemon-reload || return 1
+        systemctl restart ssh.socket || return 1
+        if systemctl is-active --quiet ssh.service; then
+            systemctl reload ssh.service || return 1
+        fi
+    else
+        systemctl enable ssh.service || return 1
+        if systemctl is-active --quiet ssh.service; then
+            systemctl reload ssh.service || return 1
+        else
+            systemctl start ssh.service || return 1
+        fi
+    fi
+}
+
+ssh_reload_configuration() {
+    systemctl daemon-reload || return 1
+    if systemctl is-active --quiet ssh.socket; then
+        systemctl restart ssh.socket || return 1
+    fi
+    if systemctl is-active --quiet ssh.service; then
+        systemctl reload ssh.service || return 1
+    elif ! systemctl is-active --quiet ssh.socket; then
+        systemctl start ssh.service || return 1
+    fi
+}
+
+ssh_switch_to_service_for_custom_port() {
+    local port_change_confirmed=${1:-false}
+    ssh_socket_activation_present || return 0
+    log "Activation par socket détectée; bascule vers ssh.service pour que le port CotCod soit le seul port d'écoute."
+    if [[ "$port_change_confirmed" != true ]]; then
+        confirm_yes_no "Désactiver ssh.socket et activer ssh.service pour appliquer le port SSH personnalisé ?" || return 1
+    fi
+    if ! systemctl disable --now ssh.socket; then
+        systemctl enable --now ssh.socket >/dev/null 2>&1 || true
+        return 1
+    fi
+    systemctl daemon-reload || {
+        systemctl enable --now ssh.socket >/dev/null 2>&1 || true
+        return 1
+    }
+    if ! systemctl enable ssh.service; then
+        systemctl enable --now ssh.socket >/dev/null 2>&1 || true
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        return 1
+    fi
+    if systemctl is-active --quiet ssh.service; then
+        systemctl restart ssh.service || {
+            systemctl enable --now ssh.socket >/dev/null 2>&1 || true
+            systemctl daemon-reload >/dev/null 2>&1 || true
+            return 1
+        }
+    elif ! systemctl start ssh.service; then
+        systemctl enable --now ssh.socket >/dev/null 2>&1 || true
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        return 1
+    fi
+    if ! systemctl is-active --quiet ssh.service; then
+        systemctl enable --now ssh.socket >/dev/null 2>&1 || true
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        return 1
+    fi
+    state_update '.steps.ssh.activation_mode = "service" | .report.ssh.activation_mode = "ssh.service (socket activation désactivée pour le port personnalisé)"'
+}
+
 ssh_require_admin_ed25519_keys() {
-    local username authorized_keys
+    local username authorized_keys ssh_dir
     local -a admins
     mapfile -t admins < <(jq -r '.preparation.authorized_admins[]' "$STATE_FILE")
     for username in "${admins[@]}"; do
+        ssh_dir="/home/$username/.ssh"
         authorized_keys="/home/$username/.ssh/authorized_keys"
         [[ -s "$authorized_keys" ]] \
             || die "La clé publique de $username est absente; déployez-la avec ssh-copy-id avant de continuer."
+        [[ ! -L "$ssh_dir" && ! -L "$authorized_keys" ]] \
+            || die "Le répertoire SSH ou authorized_keys de $username est un lien symbolique; régularisez-le avant de continuer."
+        awk 'NF && $1 !~ /^#/ {if ($1 != "ssh-ed25519") bad=1; seen=1} END {exit !(seen && !bad)}' "$authorized_keys" \
+            || die "authorized_keys de $username doit contenir uniquement des clés ED25519 valides."
         ssh-keygen -lf "$authorized_keys" 2>/dev/null | grep -q '(ED25519)' \
             || die "Aucune clé ED25519 valide n’est installée pour $username dans $authorized_keys."
+        chmod 700 "$ssh_dir" && chown "$username:" "$ssh_dir" \
+            || die "Impossible de corriger les permissions du répertoire SSH de $username."
+        chmod 600 "$authorized_keys" && chown "$username:" "$authorized_keys" \
+            || die "Impossible de corriger les permissions de authorized_keys pour $username."
     done
 }
 
 ssh_initial_configure() {
-    local session_id=$1 ssh_config effective initial_status
+    local session_id=$1 ssh_config effective initial_status activation_mode
     state_require_confirmed preparation
     [[ "$(jq -r '.steps.base_installation.status // ""' "$STATE_FILE")" == succeeded ]] \
         || die "Terminez d'abord l'installation initiale."
@@ -60,7 +151,7 @@ StrictModes yes
 EOF
 )
     write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$ssh_config"
-    if ! sshd -t; then
+    if ! ssh_validate_config; then
         state_set_status ssh failed
         die "sshd -t a rejeté la configuration; restaurez la sauvegarde avant de poursuivre."
     fi
@@ -68,16 +159,17 @@ EOF
     [[ "$effective" == *$'permitrootlogin no'* && "$effective" == *$'pubkeyauthentication yes'* && "$effective" == *$'passwordauthentication yes'* ]] \
         && [[ "$(awk '$1 == "port" {print $2; exit}' <<< "$effective")" == 22 ]] \
         || { state_set_status ssh failed; die "La configuration effective ne respecte pas les paramètres SSH CotCod."; }
-    systemctl enable ssh || { state_set_status ssh failed; die "Impossible d'activer SSH au démarrage."; }
-    if systemctl is-active --quiet ssh; then
-        systemctl reload ssh || { state_set_status ssh failed; die "Impossible de recharger la configuration SSH initiale."; }
+    ssh_enable_initial_service || { state_set_status ssh failed; die "Impossible d'activer ou de recharger SSH au démarrage."; }
+    if ssh_socket_activation_present; then
+        systemctl is-active --quiet ssh.socket || { state_set_status ssh failed; die "Le socket SSH n'est pas actif après configuration."; }
     else
-        systemctl start ssh || { state_set_status ssh failed; die "Impossible de démarrer le service SSH."; }
+        systemctl is-active --quiet ssh.service || { state_set_status ssh failed; die "Le service SSH n'est pas actif après rechargement."; }
+        activation_mode=service
     fi
-    systemctl is-active --quiet ssh || { state_set_status ssh failed; die "Le service SSH n'est pas actif après rechargement."; }
+    [[ "$(systemctl is-active ssh.socket 2>/dev/null || true)" != active ]] || activation_mode=socket
 
-    state_update '.steps.ssh = {status:"in_progress", initial_configuration:"succeeded", key_test:"pending", port_test:"pending", mfa_test:"pending", config_file:"/etc/ssh/sshd_config.d/99-cotcod.conf"} | .report.ssh = {version:$version, config_file:"/etc/ssh/sshd_config.d/99-cotcod.conf", root_login:"no", pubkey_authentication:"yes", password_authentication:"yes (temporary)", configured_at:$now}' \
-        --arg version "$(sshd -V 2>&1 | head -n1)"
+    state_update '.steps.ssh = {status:"in_progress", initial_configuration:"succeeded", key_test:"pending", port_test:"pending", mfa_test:"pending", config_file:"/etc/ssh/sshd_config.d/99-cotcod.conf", activation_mode:$mode} | .report.ssh = {version:$version, config_file:"/etc/ssh/sshd_config.d/99-cotcod.conf", root_login:"no", pubkey_authentication:"yes", password_authentication:"yes (temporary)", activation_mode:$mode, configured_at:$now}' \
+        --arg version "$(sshd -V 2>&1 | head -n1)" --arg mode "$activation_mode"
     log "Configuration SSH initiale appliquée. Gardez cette session ouverte."
     log "Déployez une clé ED25519 pour chaque administrateur, ouvrez une nouvelle session, puis consignez le test avec --record-manual ssh_key_test."
 }
@@ -112,7 +204,7 @@ ssh_harden() {
         }
     ' <<< "$old_config")
     write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$new_config"
-    if ! sshd -t; then
+    if ! ssh_validate_config; then
         write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_config"
         state_set_status ssh failed
         die "sshd -t a rejeté le durcissement; la configuration précédente a été restaurée."
@@ -121,7 +213,7 @@ ssh_harden() {
     [[ "$effective" == *$'passwordauthentication no'* && "$effective" == *$'kbdinteractiveauthentication no'* \
         && "$effective" == *$'permitrootlogin no'* && "$effective" == *$'pubkeyauthentication yes'* ]] \
         || { write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_config"; state_set_status ssh failed; die "Les valeurs effectives de sshd ne correspondent pas au plan; la configuration précédente a été restaurée."; }
-    systemctl reload ssh || { write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_config"; systemctl reload ssh || true; state_set_status ssh failed; die "Le rechargement SSH a échoué; la configuration précédente a été restaurée."; }
+    ssh_reload_configuration || { write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_config"; ssh_reload_configuration || true; state_set_status ssh failed; die "Le rechargement SSH a échoué; la configuration précédente a été restaurée."; }
     state_update '.steps.ssh.hardening = "succeeded" | .steps.ssh.status = "in_progress" | .report.ssh.password_authentication = "no" | .report.ssh.root_login = "no" | .report.ssh.public_key_authentication = "yes" | .report.ssh.configured_at = $now'
     log "Authentification par mot de passe désactivée. Gardez la session actuelle ouverte."
     log "Testez une nouvelle connexion par clé sur le port 22 puis utilisez --record-manual ssh_password_test --session $session_id."
@@ -150,7 +242,12 @@ ssh_change_port() {
     done
     ((attempts < 50)) || die "Aucun port libre n'a été trouvé dans la plage CotCod."
     printf 'Le port SSH va passer de 22 à %s/tcp. Gardez cette session ouverte et vérifiez l’accès console.\n' "$port"
+    if ssh_socket_activation_present; then
+        printf 'Ubuntu utilise une activation par socket; l’étape basculera vers ssh.service pour appliquer le nouveau port et éviter de laisser le port 22 ouvert.\n'
+    fi
     confirm_yes_no "Déplacer SSH vers le port $port maintenant ?" || die "Changement de port annulé."
+    ssh_switch_to_service_for_custom_port true \
+        || { state_set_status ssh failed; die "Impossible de basculer proprement ssh.socket vers ssh.service; le changement de port n'a pas été appliqué."; }
     backup_dir="$STATE_DIR/backups/$session_id"
     mkdir -p -- "$backup_dir"
     chmod 700 -- "$STATE_DIR/backups" "$backup_dir"
@@ -162,7 +259,7 @@ ssh_change_port() {
         END { if (!seen) print "Port " port }
     ' <<< "$old_config")
     write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$new_config"
-    if ! sshd -t; then
+    if ! ssh_validate_config; then
         write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_config"
         state_set_status ssh failed
         die "sshd -t a rejeté le nouveau port; la configuration précédente a été restaurée."
@@ -171,11 +268,11 @@ ssh_change_port() {
     effective_port_count=$(awk '$1 == "port" {count++; if ($2 != expected) wrong=1} END {print count+0; exit wrong}' expected="$port" <<< "$effective") || effective_port_count=0
     [[ "$effective_port_count" == 1 ]] && grep -Fqx 'passwordauthentication no' <<< "$effective" \
         || { write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_config"; state_set_status ssh failed; die "La configuration SSH effective ne correspond pas uniquement au port prévu; configuration restaurée."; }
-    systemctl reload ssh || { write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_config"; systemctl reload ssh || true; state_set_status ssh failed; die "Le rechargement de SSH a échoué; configuration précédente restaurée."; }
+    ssh_reload_configuration || { write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_config"; ssh_reload_configuration || true; state_set_status ssh failed; die "Le rechargement de SSH a échoué; configuration précédente restaurée."; }
     if ! ss -H -ltn | awk -v port="$port" '$4 ~ (":" port "$") {found=1} END {exit !found}' \
         || ss -H -ltn | awk '$4 ~ /:22$/ {found=1} END {exit !found}'; then
         write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_config"
-        systemctl reload ssh || true
+        ssh_reload_configuration || true
         state_set_status ssh failed
         die "Le nouveau port n'est pas seul à l'écoute (activation par socket possible); configuration précédente restaurée."
     fi
@@ -268,7 +365,7 @@ mfa_configure() {
         }
     ' <<< "$ssh_config")
     write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$ssh_config"
-    if ! sshd -t; then
+    if ! ssh_validate_config; then
         write_config_file /etc/pam.d/sshd "$old_auth_pam"
         write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_ssh_config"
         state_set_status mfa failed
@@ -277,7 +374,7 @@ mfa_configure() {
     auth_effective=$(sshd -T 2>/dev/null)
     [[ "$auth_effective" == *$'authenticationmethods publickey,keyboard-interactive'* ]] \
         || { write_config_file /etc/pam.d/sshd "$old_auth_pam"; write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_ssh_config"; state_set_status mfa failed; die "sshd n'impose pas la clé et le MFA; les configurations précédentes ont été restaurées."; }
-    systemctl reload ssh || { write_config_file /etc/pam.d/sshd "$old_auth_pam"; write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_ssh_config"; systemctl reload ssh || true; state_set_status mfa failed; die "Rechargement SSH impossible; configurations précédentes restaurées."; }
+    ssh_reload_configuration || { write_config_file /etc/pam.d/sshd "$old_auth_pam"; write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_ssh_config"; ssh_reload_configuration || true; state_set_status mfa failed; die "Rechargement SSH impossible; configurations précédentes restaurées."; }
 
     state_update '.steps.mfa = (.steps.mfa + {status:"in_progress", configured:true, accounts:$accounts, pam_file:"/etc/pam.d/sshd", configured_at:$now}) | .report.mfa = {solution:"libpam-google-authenticator (TOTP)", accounts:$accounts, recovery_codes:"remis aux utilisateurs; non conservés par CotCod", configured_at:$now}' \
         --argjson accounts "$(printf '%s\n' "${admins[@]}" | jq -R . | jq -s .)"

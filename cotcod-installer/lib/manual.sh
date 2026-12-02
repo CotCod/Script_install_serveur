@@ -8,7 +8,8 @@ fail2ban_jail_contains_ip() {
 }
 
 record_manual_step() {
-    local step=$1 label evidence="" required_step iso_source iso_algorithm iso_checksum iso_date expected_length iso_path calculated_checksum reference_checksum iso_default iso_candidate disabled_services retained_services iso_index test_ip fail2ban_status_before fail2ban_status_after
+    local step=$1 label evidence="" required_step iso_source iso_algorithm iso_checksum iso_date expected_length iso_path calculated_checksum reference_checksum iso_default iso_candidate iso_index test_ip fail2ban_status_before fail2ban_status_after
+    local iso_filename signature_name signature_path manifest_path signer_output trusted_keyring temp_dir manifest_base iso_method verified_fingerprint
     local -a iso_candidates=()
     case "$step" in
         iso_verification) label="Vérification de la provenance, de l'empreinte de contrôle et de la date de l'image ISO (chapitre 3)" ;;
@@ -26,8 +27,10 @@ record_manual_step() {
         ssh) label="Test d'une nouvelle connexion SSH par clé sur le port final (chapitre 8)" ;;
         mfa) label="Test de connexion SSH avec clé ED25519 et code TOTP (chapitre 9)" ;;
         firewall) label="Test de connectivité SSH après activation du pare-feu (chapitre 10)" ;;
+        firewall_access_test) label="Test d'une nouvelle connexion SSH après activation UFW et AppArmor (chapitres 10 et 13)" ;;
         external_scan) label="Vérification externe qu'uniquement SSH est exposé (chapitre 10)" ;;
         fail2ban) label="Test de bannissement puis déblocage Fail2Ban depuis un poste de test (chapitre 11)" ;;
+        fail2ban_test) label="Test de bannissement puis déblocage Fail2Ban depuis un poste de test (chapitre 11)" ;;
         reboot_validation) label="Validation après redémarrage du serveur (chapitres 10, 12 et 13)" ;;
         *) die "Étape manuelle inconnue : $step" ;;
     esac
@@ -40,28 +43,52 @@ record_manual_step() {
             arch=$(jq -r '.host.architecture // "amd64"' "$STATE_FILE")
             if [[ "$distro" == debian ]]; then
                 iso_default="https://cdimage.debian.org/debian-cd/current/$arch/iso-cd/SHA512SUMS"
+                iso_algorithm=SHA-512
+                expected_length=128
+                signature_name=SHA512SUMS.sign
+                if [[ -r /usr/share/keyrings/debian-role-keys.pgp ]]; then
+                    trusted_keyring=/usr/share/keyrings/debian-role-keys.pgp
+                else
+                    trusted_keyring=/usr/share/keyrings/debian-role-keys.gpg
+                fi
+                [[ -r "$trusted_keyring" ]] || die "Trousseau Debian absent : installez debian-keyring avant de vérifier l'image."
             elif [[ "$distro" == ubuntu ]]; then
                 iso_default="https://releases.ubuntu.com/$version/SHA256SUMS"
+                iso_algorithm=SHA-256
+                expected_length=64
+                signature_name=SHA256SUMS.gpg
+                trusted_keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+                [[ -r "$trusted_keyring" ]] || die "Trousseau Ubuntu absent : installez ubuntu-keyring avant de vérifier l'image."
             else
-                iso_default=""
+                die "Vérification ISO automatique non prise en charge pour : $distro."
             fi
-            [[ -z "$iso_default" ]] || printf 'Manifeste officiel suggéré pour %s %s (%s) : %s\n' "$distro" "$version" "$arch" "$iso_default"
-            iso_source=$iso_default
-            if [[ -n "$iso_default" ]]; then
-                read -r -p "Manifeste officiel (Entrée accepte l’URL suggérée) [$iso_default] : " iso_source || die "Lecture interrompue."
-                iso_source=${iso_source:-$iso_default}
-            else
-                prompt_text iso_source "URL du manifeste officiel (et de sa signature) ou référence du média : "
-            fi
-            while :; do
-                prompt_text iso_algorithm "Algorithme du checksum officiel (SHA-256 ou SHA-512) : "
-                iso_algorithm=${iso_algorithm^^}
-                case "$iso_algorithm" in
-                    SHA-256|SHA256) iso_algorithm=SHA-256; expected_length=64; break ;;
-                    SHA-512|SHA512) iso_algorithm=SHA-512; expected_length=128; break ;;
-                    *) warn "Choisissez SHA-256 ou SHA-512, selon le manifeste officiel de la distribution." ;;
-                esac
-            done
+            printf 'Manifeste officiel signé suggéré pour %s %s (%s) : %s\n' "$distro" "$version" "$arch" "$iso_default"
+            read -r -p "URL HTTPS du manifeste signé (Entrée accepte la suggestion) [$iso_default] : " iso_source || die "Lecture interrompue."
+            iso_source=${iso_source:-$iso_default}
+            case "$distro" in
+                debian)
+                    [[ "$iso_source" =~ ^https://cdimage\.debian\.org/debian-cd/[A-Za-z0-9._/-]+/SHA512SUMS$ && "$iso_source" != *..* ]] \
+                        || die "Le manifeste Debian doit provenir de cdimage.debian.org et se terminer par /SHA512SUMS."
+                    ;;
+                ubuntu)
+                    [[ "$iso_source" =~ ^https://(releases|old-releases)\.ubuntu\.com/[A-Za-z0-9._-]+/SHA256SUMS$ ]] \
+                        || die "Le manifeste Ubuntu doit provenir de releases.ubuntu.com ou old-releases.ubuntu.com et se terminer par /SHA256SUMS."
+                    ;;
+            esac
+            manifest_base=${iso_source%/*}
+            temp_dir=$(mktemp -d /tmp/cotcod-iso-check.XXXXXX) || die "Impossible de créer un répertoire temporaire pour vérifier le manifeste."
+            manifest_path="$temp_dir/$(basename -- "$iso_source")"
+            signature_path="$temp_dir/$signature_name"
+            curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --tlsv1.2 "$iso_source" --output "$manifest_path" \
+                || { rm -rf -- "$temp_dir"; die "Impossible de télécharger le manifeste officiel."; }
+            curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --tlsv1.2 "$manifest_base/$signature_name" --output "$signature_path" \
+                || { rm -rf -- "$temp_dir"; die "Impossible de télécharger la signature officielle du manifeste."; }
+            signer_output=$(gpgv --status-fd=1 --keyring "$trusted_keyring" "$signature_path" "$manifest_path" 2>&1) \
+                || { rm -rf -- "$temp_dir"; printf '%s\n' "$signer_output" >&2; die "La signature du manifeste n'est pas valide avec le trousseau officiel installé."; }
+            verified_fingerprint=$(awk '/\[GNUPG:\] VALIDSIG / {print $3; exit}' <<< "$signer_output")
+            [[ "$verified_fingerprint" =~ ^[A-Fa-f0-9]{40,64}$ ]] \
+                || { rm -rf -- "$temp_dir"; die "La signature est annoncée valide, mais son empreinte complète n'a pas pu être extraite."; }
+            printf 'Signature validée avec le trousseau %s. Empreinte complète de la clé : %s\n' "$trusted_keyring" "$verified_fingerprint"
             local nullglob_was_set=false
             shopt -q nullglob && nullglob_was_set=true
             shopt -s nullglob
@@ -89,34 +116,40 @@ record_manual_step() {
             calculated_checksum=""
             if [[ -n "$iso_path" ]]; then
                 [[ -f "$iso_path" && -r "$iso_path" ]] || die "Le fichier ISO indiqué est absent ou illisible : $iso_path"
+                iso_filename=${iso_path##*/}
+            fi
+            if [[ -z "$iso_filename" ]]; then
+                while :; do
+                    prompt_value iso_filename "Nom exact du fichier ISO vérifié sur le poste technicien : "
+                    [[ "$iso_filename" =~ ^[A-Za-z0-9._+-]+\.iso$ ]] && break
+                    warn "Saisissez le nom du fichier ISO complet, avec l'extension .iso."
+                done
+            fi
+            reference_checksum=$(awk -v filename="$iso_filename" 'NF >= 2 {name=$2; sub(/^\*/, "", name); if (name == filename) print $1}' "$manifest_path")
+            [[ "$reference_checksum" =~ ^[A-Fa-f0-9]+$ && ${#reference_checksum} -eq $expected_length ]] \
+                || { rm -rf -- "$temp_dir"; die "Aucune empreinte $iso_algorithm valide pour $iso_filename dans le manifeste signé."; }
+            if [[ -n "$iso_path" ]]; then
                 case "$iso_algorithm" in
                     SHA-256) calculated_checksum=$(sha256sum -- "$iso_path" | awk '{print $1}') ;;
                     SHA-512) calculated_checksum=$(sha512sum -- "$iso_path" | awk '{print $1}') ;;
                 esac
                 printf 'Empreinte calculée localement (%s) : %s\n' "$iso_algorithm" "$calculated_checksum"
-            fi
-            while :; do
-                prompt_text reference_checksum "Empreinte attendue indiquée dans le manifeste officiel ($expected_length caractères hexadécimaux) : "
-                [[ "$reference_checksum" =~ ^[A-Fa-f0-9]+$ && ${#reference_checksum} -eq $expected_length ]] && break
-                warn "$iso_algorithm doit contenir exactement $expected_length caractères hexadécimaux."
-            done
-            if [[ -n "$calculated_checksum" ]]; then
-                [[ "${calculated_checksum,,}" == "${reference_checksum,,}" ]] || die "L’empreinte calculée de l’ISO ne correspond pas au manifeste officiel; n’utilisez pas cette image."
-                iso_checksum=$calculated_checksum
             else
                 while :; do
                     prompt_text iso_checksum "Empreinte calculée sur le poste technicien ($expected_length caractères hexadécimaux) : "
                     [[ "$iso_checksum" =~ ^[A-Fa-f0-9]+$ && ${#iso_checksum} -eq $expected_length ]] && break
                     warn "$iso_algorithm doit contenir exactement $expected_length caractères hexadécimaux."
                 done
-                [[ "${iso_checksum,,}" == "${reference_checksum,,}" ]] || die "L’empreinte du poste technicien ne correspond pas à celle du manifeste officiel."
+                calculated_checksum=$iso_checksum
+                iso_method=poste_technicien
             fi
-            while :; do
-                prompt_text iso_date "Date de vérification (AAAA-MM-JJ) : "
-                date -d "$iso_date" +%F >/dev/null 2>&1 && { iso_date=$(date -d "$iso_date" +%F); break; }
-                warn "Date invalide; utilisez AAAA-MM-JJ."
-            done
-            evidence="source=$iso_source; algorithme=$iso_algorithm; empreinte_attendue=$reference_checksum; empreinte_vérifiée=$iso_checksum; méthode=$( [[ -n "$calculated_checksum" ]] && printf local_iso || printf poste_technicien ); ISO=${iso_path:-absente_du_serveur}; vérifiée_le=$iso_date; empreinte correspondante au manifeste officiel"
+            [[ -z "$iso_path" ]] || iso_method=iso_locale
+            [[ "${calculated_checksum,,}" == "${reference_checksum,,}" ]] \
+                || { rm -rf -- "$temp_dir"; die "L’empreinte calculée de l’ISO ne correspond pas au manifeste officiel signé; n’utilisez pas cette image."; }
+            iso_checksum=$calculated_checksum
+            iso_date=$(TZ=Europe/Paris date +%F)
+            evidence="source=$iso_source; algorithme=$iso_algorithm; empreinte=$iso_checksum; manifeste signé validé avec $trusted_keyring; empreinte_clé=$verified_fingerprint; méthode=$iso_method; ISO=$iso_filename; vérifiée_le=$iso_date"
+            rm -rf -- "$temp_dir"
             ;;
         supported_release|os_support)
             [[ -n "$(jq -r '.host.distribution // empty' "$STATE_FILE")" && -n "$(jq -r '.host.version // empty' "$STATE_FILE")" ]] \
@@ -126,19 +159,20 @@ record_manual_step() {
             [[ -n "$evidence" ]] || die "Une référence de validation de version est obligatoire."
             ;;
         minimal_installation)
-            local running_services installed_components removed_services retained_services
-            running_services=$(systemctl list-units --type=service --state=running --no-legend --no-pager 2>/dev/null || true)
-            installed_components=$(dpkg-query -W -f='${binary:Package}\t${db:Status-Status}\n' 2>/dev/null | awk '$2=="installed" && $1 ~ /^(task-.*desktop|gnome|kde|plasma|xfce|cups|samba|apache2|nginx|mysql|mariadb|postgresql|docker|podman|plexmediaserver|jellyfin)/ {print $1}' | paste -sd, -)
+            local running_services installed_components
+            running_services=$(systemctl list-units --type=service --state=active --no-legend --no-pager 2>/dev/null || true)
+            installed_components=$(cotcod_nonessential_server_packages | paste -sd, -)
             printf 'Services actuellement actifs :\n%s\n' "${running_services:-aucun service actif détecté}"
-            printf 'Composants graphiques, impression, partage ou applicatifs détectés : %s\n' "${installed_components:-aucun paquet détecté dans ces catégories}"
-            prompt_text removed_services "Services inutiles réellement arrêtés/désactivés (ou aucun) : "
-            prompt_text retained_services "Services/composants conservés avec leur justification (ou aucun) : "
-            [[ -n "$removed_services" && -n "$retained_services" ]] || die "Renseignez les deux listes; utilisez explicitement 'aucun' lorsqu’elles sont vides."
-            confirm_yes_no "Après examen, confirmez-vous que seuls les services nécessaires au rôle du serveur restent actifs ?" \
+            printf 'Composants graphiques, impression, partage, services métiers, conteneurs, supervision ou sauvegarde détectés : %s\n' "${installed_components:-aucun paquet détecté dans ces catégories}"
+            [[ -z "$installed_components" ]] \
+                || die "L'installation n'est pas minimale : retirez ou faites valider ces composants avant de continuer : $installed_components. Aucun paquet ne sera purgé automatiquement."
+            confirm_yes_no "Confirmez-vous que l’installation initiale est minimale : SSH Server et utilitaires système standards uniquement, sans bureau, impression, multimédia ni service métier ?" \
                 || die "Le profil minimal n'est pas validé."
-            evidence="services_actifs_avant=$running_services; composants_installés_ciblés=${installed_components:-aucun}; services_arrêtés_désactivés=$removed_services; services_composants_conservés_justification=$retained_services"
+            evidence="services_actifs_a_l'installation=$running_services; composants_hors_perimetre_detectes=${installed_components:-aucun}; profil_minimal_confirme=SSH_Server_et_utilitaires_standards"
             ;;
         root_password_vault)
+            [[ "$(jq -r '.steps.users.status // ""' "$STATE_FILE")" == succeeded ]] \
+                || die "Configurez d'abord les comptes administrateurs."
             confirm_yes_no "Le mot de passe root est-il défini, réservé au dépannage local et enregistré dans le Coffre des secrets CotCod ?" \
                 || die "La gestion du compte root doit être régularisée avant de poursuivre."
             evidence="mot de passe root conservé dans le Coffre des secrets CotCod; aucun secret n'a été saisi dans l'installateur"
@@ -153,24 +187,95 @@ record_manual_step() {
             prompt_text evidence "Schéma adapté au rôle, capacité/type, UUID, options noexec/nosuid/nodev ou justification des exceptions : "
             [[ -n "$evidence" ]] || die "La justification et les caractéristiques du stockage sont obligatoires."
             ;;
-        root_password_vault)
-            [[ "$(jq -r '.steps.users.status // ""' "$STATE_FILE")" == succeeded ]] \
-                || die "Configurez d'abord les comptes administrateurs."
-            ;;
         services_review)
             [[ "$(jq -r '.steps.base_installation.status // ""' "$STATE_FILE")" == succeeded ]] \
                 || die "Terminez l'installation initiale avant de revoir les services."
             jq -e '.steps.base_installation.inventory.running_services != null' "$STATE_FILE" >/dev/null \
                 || die "L'inventaire des services actifs est absent; relancez --prepare-base."
-            local running_services
-            running_services=$(systemctl list-units --type=service --state=running --no-legend --no-pager) \
+            local running_services running_services_after
+            local service_input service_unit service_active service_enabled service_json retained_units_json retained_services_json service_reason
+            local -a service_units=()
+            local -a retained_units=()
+            local -A service_seen=()
+            running_services=$(systemctl list-units --type=service --state=active --no-legend --no-pager) \
                 || die "Impossible de relever les services actifs après installation."
             state_update '.steps.base_installation.inventory.running_services_after_install = $services | .report.system.running_services_after_install = $services' --arg services "$running_services"
             printf 'Services actifs après installation :\n%s\n' "$running_services"
-            prompt_text disabled_services "Services inutiles arrêtés et désactivés (ou aucun) : "
-            prompt_text retained_services "Services actifs conservés avec justification (ou aucun) : "
-            [[ -n "$disabled_services" && -n "$retained_services" ]] || die "Renseignez les services arrêtés et conservés; utilisez 'aucun' si nécessaire."
-            evidence="services_actifs_apres_installation=$running_services; services_arrêtés_désactivés=$disabled_services; services_conservés_justification=$retained_services"
+            prompt_text service_input "Unités de service inutiles à arrêter et désactiver (séparées par des espaces/virgules, ou aucun) : "
+            [[ -n "$service_input" ]] || die "Indiquez les unités à désactiver, ou saisissez explicitement 'aucun'."
+            if [[ "${service_input,,}" != aucun && "${service_input,,}" != none ]]; then
+                read -r -a service_units <<< "${service_input//,/ }"
+                ((${#service_units[@]} > 0)) || die "Aucune unité de service n'a été fournie."
+                for service_unit in "${service_units[@]}"; do
+                    [[ "$service_unit" =~ ^[A-Za-z0-9_.@:-]+$ ]] || die "Nom d'unité systemd invalide : $service_unit"
+                    [[ -z "${service_seen[$service_unit]:-}" ]] || die "L'unité '$service_unit' apparaît plusieurs fois dans la liste."
+                    service_seen[$service_unit]=1
+                    case "$service_unit" in
+                        ssh|ssh.service|sshd|sshd.service|ssh.socket|networking|networking.service|systemd-networkd|systemd-networkd.service|NetworkManager|NetworkManager.service|systemd-resolved|systemd-resolved.service|systemd-journald|systemd-journald.service|systemd-logind|systemd-logind.service|systemd-udevd|systemd-udevd.service|dbus|dbus.service|apparmor|apparmor.service|ufw|ufw.service|fail2ban|fail2ban.service|systemd-timesyncd|systemd-timesyncd.service)
+                            die "L'unité essentielle '$service_unit' ne peut pas être désactivée par cette étape."
+                            ;;
+                    esac
+                    [[ "$(systemctl is-active "$service_unit" 2>/dev/null || true)" == active ]] \
+                        || die "L'unité '$service_unit' ne figure pas parmi les services actifs; retirez-la de la liste."
+                    [[ "$(systemctl show "$service_unit" -p LoadState --value 2>/dev/null)" == loaded ]] \
+                        || die "L'unité '$service_unit' n'est pas chargée ou n'existe pas."
+                done
+                printf 'Unités qui seront arrêtées et désactivées : %s\n' "${service_units[*]}"
+                confirm_yes_no "Appliquer ces désactivations de services ?" \
+                    || die "Revue des services annulée; aucune unité n'a été modifiée."
+                for service_unit in "${service_units[@]}"; do
+                    service_active=$(systemctl is-active "$service_unit" 2>/dev/null || true)
+                    service_enabled=$(systemctl is-enabled "$service_unit" 2>/dev/null || true)
+                    state_update '.steps.services_review.changes[$unit] = {previous_active:$active, previous_enabled:$enabled, status:"in_progress"}' \
+                        --arg unit "$service_unit" --arg active "$service_active" --arg enabled "$service_enabled"
+                    systemctl disable --now "$service_unit" \
+                        || { state_update '.steps.services_review.changes[$unit].status = "failed"' --arg unit "$service_unit"; die "Impossible d'arrêter et désactiver $service_unit. L'état antérieur est enregistré dans la session."; }
+                    [[ "$(systemctl is-active "$service_unit" 2>/dev/null || true)" != active ]] \
+                        || { state_update '.steps.services_review.changes[$unit].status = "failed"' --arg unit "$service_unit"; die "La vérification d'arrêt a échoué pour $service_unit."; }
+                    service_enabled=$(systemctl is-enabled "$service_unit" 2>/dev/null || true)
+                    case "$service_enabled" in
+                        enabled|enabled-runtime)
+                            state_update '.steps.services_review.changes[$unit].status = "failed"' --arg unit "$service_unit"
+                            die "La vérification de désactivation au démarrage a échoué pour $service_unit ($service_enabled)."
+                            ;;
+                    esac
+                    state_update '.steps.services_review.changes[$unit].status = "succeeded" | .steps.services_review.changes[$unit].changed_at = $now' \
+                        --arg unit "$service_unit"
+                done
+            else
+                service_units=()
+            fi
+            if ((${#service_units[@]})); then
+                service_json=$(printf '%s\n' "${service_units[@]}" | jq -R . | jq -s .)
+            else
+                service_json='[]'
+            fi
+            running_services_after=$(systemctl list-units --type=service --state=active --no-legend --no-pager) \
+                || die "Impossible de relever les services actifs après désactivation."
+            while IFS= read -r service_unit; do
+                [[ -n "$service_unit" ]] || continue
+                retained_units+=("$service_unit")
+            done < <(awk 'NF {print $1}' <<< "$running_services_after")
+            retained_services_json='{}'
+            for service_unit in "${retained_units[@]}"; do
+                while :; do
+                    prompt_text service_reason "Justification du maintien du service actif $service_unit (au moins 20 caractères) : "
+                    [[ ${#service_reason} -ge 20 ]] && break
+                    warn "La justification de $service_unit est trop courte; précisez sa fonction pour ce serveur."
+                done
+                retained_services_json=$(jq --arg unit "$service_unit" --arg reason "$service_reason" '. + {($unit):$reason}' <<< "$retained_services_json")
+            done
+            if ((${#retained_units[@]} == 0)); then
+                retained_services_json='{}'
+                retained_units_json='[]'
+                printf 'Aucun service actif à conserver après la revue.\n'
+            else
+                retained_units_json=$(printf '%s\n' "${retained_units[@]}" | jq -R . | jq -s .)
+            fi
+            state_update '.steps.services_review.disabled_units = $units | .steps.services_review.retained_units = $retained_units | .steps.services_review.active_services_after_review = $active | .steps.services_review.retained_service_justifications = $reasons | .report.system.services_disabled = $units | .report.system.services_retained_justification = $reasons | .report.system.running_services_after_review = $active' \
+                --argjson units "$service_json" --argjson retained_units "$retained_units_json" \
+                --argjson reasons "$retained_services_json" --arg active "$running_services_after"
+            evidence="services_actifs_avant_revue=$running_services; services_arrêtés_désactivés=${service_units[*]:-aucun}; services_actifs_conservés_apres_revue=$running_services_after; justifications_par_unité=$retained_services_json"
             ;;
         base_reboot)
             [[ "$(jq -r '.steps.base_reboot.status // ""' "$STATE_FILE")" == required ]] || die "Aucun redémarrage initial n'est requis dans cette session."
@@ -210,15 +315,15 @@ record_manual_step() {
             [[ "$(jq -r '.steps.ssh.status // ""' "$STATE_FILE")" == succeeded ]] \
                 || die "Validez d'abord l'accès SSH par clé sur son port final."
             ;;
-        firewall|external_scan)
+        firewall|firewall_access_test|external_scan)
             [[ "$(jq -r '.steps.firewall.status // ""' "$STATE_FILE")" == succeeded ]] \
                 || die "Configurez d'abord UFW et validez l'accès SSH."
             if [[ "$step" == external_scan ]]; then
-                [[ "$(jq -r '.steps.firewall.completion_type // ""' "$STATE_FILE")" == technician_attestation ]] \
+                [[ "$(jq -r '.steps.firewall_access_test.status // ""' "$STATE_FILE")" == succeeded ]] \
                     || die "Consignez d'abord le test SSH après activation du pare-feu."
             fi
             ;;
-        fail2ban)
+        fail2ban|fail2ban_test)
             [[ "$(jq -r '.steps.fail2ban.status // ""' "$STATE_FILE")" == succeeded ]] \
                 || die "Configurez d'abord Fail2Ban."
             [[ "$(jq -r '.steps.external_scan.status // ""' "$STATE_FILE")" == succeeded ]] \
@@ -252,7 +357,7 @@ record_manual_step() {
             evidence="test SSH depuis $test_ip; bannissement automatique observé après cinq échecs; adresse débannie et absence vérifiée dans la jail sshd"
             ;;
         reboot_validation)
-            for required_step in firewall external_scan fail2ban sysctl apparmor; do
+            for required_step in firewall firewall_access_test external_scan fail2ban fail2ban_test sysctl apparmor; do
                 [[ "$(jq -r --arg step "$required_step" '.steps[$step].status // ""' "$STATE_FILE")" == succeeded ]] \
                     || die "Terminez d'abord l'étape '$required_step'."
             done
@@ -273,9 +378,10 @@ record_manual_step() {
         state_update '.steps.os_support.status = "succeeded" | .steps.supported_release.status = "succeeded" | .steps.supported_release.evidence = $evidence' --arg evidence "$evidence"
     fi
     if [[ "$step" == iso_verification ]]; then
-        state_update '.steps.iso_verification = {status:"succeeded", completion_type:"checksum_comparison", source:$source, algorithm:$algorithm, checksum:$checksum, reference_checksum:$reference, calculation_method:$method, iso_path:$iso_path, verified_at:$verified, evidence:$evidence, completed_at:$now}' \
+        state_update '.steps.iso_verification = {status:"succeeded", completion_type:"signature_and_checksum_verified", source:$source, algorithm:$algorithm, checksum:$checksum, reference_checksum:$reference, signature_verified:true, signer_fingerprint:$signer, keyring:$keyring, calculation_method:$method, iso_path:$iso_path, verified_at:$verified, evidence:$evidence, completed_at:$now}' \
             --arg source "$iso_source" --arg algorithm "$iso_algorithm" --arg checksum "$iso_checksum" --arg reference "$reference_checksum" \
-            --arg method "$( [[ -n "$calculated_checksum" ]] && printf local_iso || printf poste_technicien )" --arg iso_path "${iso_path:-}" --arg verified "$iso_date" --arg evidence "$evidence"
+            --arg signer "$verified_fingerprint" --arg keyring "$trusted_keyring" --arg method "$iso_method" \
+            --arg iso_path "${iso_path:-}" --arg verified "$iso_date" --arg evidence "$evidence"
     fi
     log "Étape manuelle '$step' consignée comme validée par le technicien."
 }

@@ -88,16 +88,26 @@ def sections(state):
 
 def make_operations_guide(state, destination):
     preparation = state.get("preparation", {})
+    host = state.get("host", {})
     report = state.get("report", {})
     ssh = report.get("ssh", {})
     network = report.get("network", {})
+    storage = report.get("storage", {})
+    firewall = report.get("firewall", {})
+    identities = report.get("users", {}).get("identities", [])
     administrators = preparation.get("authorized_admins", [])
+    identity_summary = ", ".join(
+        f"{item.get('display_name', '')} ({item.get('username', '')})".strip()
+        for item in identities
+    ) or ", ".join(administrators) or "Non renseignés"
     content = f"""DOCUMENTATION D'EXPLOITATION COTCOD — SETUP ESSENTIEL
 Session : {state.get('session_id', '')}
 Client : {preparation.get('client', 'Non renseigné')}
 Serveur : {preparation.get('hostname', 'Non renseigné')}
 Rôle : {preparation.get('role', 'Non renseigné')}
-Administrateurs autorisés : {', '.join(administrators) or 'Non renseignés'}
+Système d'exploitation : {host.get('pretty_name', 'Non relevé')}
+Version : {host.get('version', 'Non relevée')}
+Administrateurs autorisés : {identity_summary}
 
 RÉSEAU
 Adresse IPv4 : {network.get('ipv4', preparation.get('ip_address', 'À renseigner'))}/{network.get('prefix', 'à renseigner')}
@@ -105,6 +115,7 @@ Interface : {network.get('interface', 'voir rapport d’installation')}
 Passerelle : {network.get('gateway', 'à renseigner')}
 DNS : 1.1.1.1 et 1.0.0.1
 Fuseau horaire : Europe/Paris
+Méthode : {network.get('method', 'voir rapport d’installation')}
 Configuration : {network.get('config_file', 'voir rapport d’installation')}
 
 COMPTES ET MOTS DE PASSE
@@ -123,6 +134,7 @@ clé + code TOTP depuis une nouvelle session avant de lui remettre l'accès.
 SSH
 Port d’administration : {ssh.get('port', 'voir le rapport d’installation')}/tcp
 Fichier de configuration : /etc/ssh/sshd_config.d/99-cotcod.conf
+Mode de démarrage : {ssh.get('activation_mode', 'voir le rapport d’installation')}
 Authentification : clé ED25519 et TOTP; mot de passe SSH et accès root interdits.
 Vérifier la configuration : sshd -t && sshd -T
 Conserver une session active pendant toute modification et valider une nouvelle
@@ -131,8 +143,9 @@ connexion avant de fermer la session existante.
 PARE-FEU
 Solution : UFW; politique entrante deny, sortante allow; IPv6 activé.
 Vérifier : ufw status verbose
+Règles relevées à la clôture : {firewall.get('rules', 'voir rapport PDF')}
 Seul le port SSH indiqué ci-dessus est autorisé en entrée.
-Toute ouverture additionnelle relève d’une validation technique CotCod préalable.
+Toute ouverture additionnelle relève d’une validation technique CotCod préalable et doit être documentée dans le changement de niveau supérieur.
 
 FAIL2BAN
 Configuration : /etc/fail2ban/jail.d/99-cotcod.conf
@@ -158,10 +171,15 @@ Journal système : journalctl -p crit..alert -b
 Rotation des journaux : logrotate; état de stockage : journalctl --disk-usage.
 
 STOCKAGE
-Volumes, UUID, capacité, type de support, systèmes de fichiers et options sont
-consignés dans le rapport PDF. Contrôler les montages avec findmnt --verify --verbose
-et les UUID avec blkid. Les changements de partitionnement ou de fstab nécessitent
-une sauvegarde préalable, un contrôle mount -a et une validation technique.
+Capacité et type de support : {storage.get('storage_types', storage.get('device_types', 'voir rapport PDF'))}
+Périphériques et UUID : {storage.get('block_devices', 'voir rapport PDF')}\n{storage.get('uuids', '')}
+Systèmes de fichiers : {storage.get('filesystems', 'voir rapport PDF')}
+Montages et options : {storage.get('mounts', 'voir rapport PDF')}
+Exceptions de partitionnement : {storage.get('partitioning_notes', {})}
+Exceptions noexec/nosuid/nodev : {storage.get('mount_option_exceptions', {})}
+Contrôler les montages avec findmnt --verify --verbose et les UUID avec blkid.
+Les changements de partitionnement ou de fstab nécessitent une sauvegarde préalable,
+un contrôle mount -a et une validation technique.
 
 MFA — RÉINITIALISATION
 1. Maintenir une session administrateur de secours ou l’accès console.
@@ -205,7 +223,7 @@ def flatten(value, prefix=""):
 
 def make_pdf(state, destination):
     required = ("iso_verification", "supported_release", "minimal_installation", "os_support", "base_installation", "services_review", "storage", "network", "users", "root_password_vault", "ssh_key_test", "ssh_password_test", "ssh", "mfa",
-                "firewall", "external_scan", "fail2ban", "sysctl", "apparmor", "reboot_validation", "final_audit")
+                "firewall", "firewall_access_test", "external_scan", "fail2ban", "fail2ban_test", "sysctl", "apparmor", "reboot_validation", "final_audit")
     steps = state.get("steps", {})
     missing = [name for name in required if steps.get(name, {}).get("status") != "succeeded"]
     if steps.get("base_reboot", {}).get("status") == "required" and steps.get("base_reboot", {}).get("completion_type") != "technician_attestation":

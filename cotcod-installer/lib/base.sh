@@ -32,7 +32,7 @@ ensure_hostname_hosts_entry() {
 }
 
 base_prepare() {
-    local hostname os kernel upgradable reboot_required package status services
+    local hostname os kernel upgradable reboot_required package status services critical_packages
     local -a packages missing
 
     require_command dpkg-query
@@ -40,17 +40,19 @@ base_prepare() {
     require_command uname
 
     source /etc/os-release
-    packages=(vim curl wget sudo net-tools bash-completion htop unzip ufw fail2ban \
-        apparmor apparmor-utils rsync logrotate ca-certificates locales console-setup)
+    packages=(vim curl wget sudo net-tools bash-completion htop unzip ufw fail2ban python3-systemd python3-yaml \
+        apparmor apparmor-utils apparmor-profiles rsync logrotate ca-certificates locales console-setup console-data)
     [[ "${ID:-}" != debian ]] || packages+=(resolvconf)
 
     hostname=$(hostnamectl --static 2>/dev/null || hostname)
     os=${PRETTY_NAME:-${ID:-unknown} ${VERSION_ID:-}}
     kernel=$(uname -r)
     upgradable=$(apt list --upgradable 2>/dev/null | awk 'NR > 1 {sub(/\/.*/, "", $1); print $1}' | paste -sd, -)
-    services=$(systemctl list-units --type=service --state=running --no-legend --no-pager) \
+    services=$(systemctl list-units --type=service --state=active --no-legend --no-pager) \
         || die "Impossible de relever les services actifs."
     [[ -e /var/run/reboot-required ]] && reboot_required=true || reboot_required=false
+    critical_packages=$(dpkg-query -W -f='${binary:Package} ${Version} ${db:Status-Status}\n' \
+        'linux-image-*' systemd libc6 openssl 2>/dev/null | awk '$3 == "installed" {print $1 "=" $2}' | sort)
 
     missing=()
     for package in "${packages[@]}"; do
@@ -63,6 +65,7 @@ base_prepare() {
     state_put_base_plan "$hostname" "$os" "$kernel" "${upgradable:-}" "$missing_csv" "$reboot_required" "${packages[*]}"
     state_update '.steps.base_installation.inventory.running_services = $services | .report.system.running_services_before_review = $services' \
         --arg services "$services"
+    state_update '.steps.base_installation.inventory.critical_packages_before = $packages' --arg packages "$critical_packages"
 
     log "Inventaire initial enregistré en lecture seule."
     log "Paquets CotCod absents : ${missing_csv:-aucun}."
@@ -71,7 +74,7 @@ base_prepare() {
 }
 
 base_apply() {
-    local session_id=$1 target_hostname current_hostname boot_id base_status selections_backup
+    local session_id=$1 target_hostname current_hostname boot_id base_status selections_backup critical_packages_before critical_packages_after
     local -a packages
     state_require_confirmed preparation
     [[ "$(jq -r '.steps.os_support.status // "not_started"' "$STATE_FILE")" == succeeded ]] \
@@ -110,9 +113,11 @@ base_apply() {
 
     target_hostname=$(jq -r '.preparation.hostname' "$STATE_FILE")
     current_hostname=$(hostnamectl --static 2>/dev/null || hostname)
+    critical_packages_before=$(dpkg-query -W -f='${binary:Package} ${Version} ${db:Status-Status}\n' \
+        'linux-image-*' systemd libc6 openssl 2>/dev/null | awk '$3 == "installed" {print $1 "=" $2}' | sort)
 
-    packages=(vim curl wget sudo net-tools bash-completion htop unzip ufw fail2ban \
-        apparmor apparmor-utils rsync logrotate ca-certificates locales console-setup)
+    packages=(vim curl wget sudo net-tools bash-completion htop unzip ufw fail2ban python3-systemd python3-yaml \
+        apparmor apparmor-utils apparmor-profiles rsync logrotate ca-certificates locales console-setup console-data)
     source /etc/os-release
     [[ "${ID:-}" != debian ]] || packages+=(resolvconf)
 
@@ -178,16 +183,26 @@ base_apply() {
     chmod 644 "$keyboard_tmp"
     chown root:root "$keyboard_tmp"
     mv -f -- "$keyboard_tmp" /etc/default/keyboard
-    setupcon || { state_set_status base_system_configuration failed; die "Impossible d'appliquer la disposition console US à partir de /etc/default/keyboard. Vérifiez console-setup et la console système."; }
+    [[ -r /usr/share/keymaps/i386/qwerty/us.kmap.gz ]] \
+        || { state_set_status base_system_configuration failed; die "La carte clavier US n'est toujours pas installée malgré console-data."; }
+    local setupcon_output
+    if setupcon_output=$(setupcon 2>&1); then
+        log "Disposition clavier US appliquée à la console active."
+    else
+        warn "Le clavier US est configuré dans /etc/default/keyboard et sera appliqué à la console au prochain démarrage; l'application immédiate n'est pas disponible dans cet environnement : $setupcon_output"
+    fi
     timedatectl set-timezone Europe/Paris || { state_set_status base_system_configuration failed; die "Impossible de définir le fuseau Europe/Paris."; }
     state_update '.steps.base_system_configuration = {status:"succeeded", hostname:$hostname, locale:"fr_FR.UTF-8", keyboard:"us", timezone:"Europe/Paris", configured_at:$now} | .report.system.hostname_requested=$hostname | .report.system.locale="fr_FR.UTF-8" | .report.system.keyboard="us" | .report.system.timezone="Europe/Paris"' \
         --arg hostname "$target_hostname"
 
-    if [[ -e /var/run/reboot-required ]]; then
+    critical_packages_after=$(dpkg-query -W -f='${binary:Package} ${Version} ${db:Status-Status}\n' \
+        'linux-image-*' systemd libc6 openssl 2>/dev/null | awk '$3 == "installed" {print $1 "=" $2}' | sort)
+    if [[ -e /var/run/reboot-required || "$critical_packages_before" != "$critical_packages_after" ]]; then
         state_set_status base_reboot required
         boot_id=$(cat /proc/sys/kernel/random/boot_id)
-        state_update '.steps.base_reboot = {status:"required", boot_id_before:$boot_id, requested_at:$now}' --arg boot_id "$boot_id"
-        warn "Le système demande un redémarrage. Il ne sera pas lancé automatiquement."
+        state_update '.steps.base_reboot = {status:"required", boot_id_before:$boot_id, critical_packages_before:$before, critical_packages_after:$after, requested_at:$now}' \
+            --arg boot_id "$boot_id" --arg before "$critical_packages_before" --arg after "$critical_packages_after"
+        warn "Le noyau, systemd, libc/OpenSSL ont changé ou le système demande un redémarrage. Redémarrez avant de poursuivre; l'installateur ne redémarrera pas la machine."
     else
         state_update '.steps.base_reboot = {status:"not_required", checked_at:$now}'
     fi

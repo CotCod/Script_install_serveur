@@ -15,9 +15,9 @@ set_login_parameter() {
 
 users_apply() {
     local session_id=$1 user pwquality_line pam_tmp group_list created_at
-    local first_name last_name first_norm last_norm base expected_id collision_count idx j
+    local first_name last_name first_norm last_norm base expected_id prefix_length idx j k duplicate
     local corrected_id admin_json name_json users_status configured_status
-    local -a admins display_names bases first_norms last_norms
+    local -a admins display_names bases first_norms last_norms expected_ids
 
     state_require_confirmed preparation
     [[ "$(jq -r '.steps.base_installation.status // ""' "$STATE_FILE")" == succeeded ]] \
@@ -39,7 +39,7 @@ users_apply() {
     require_command iconv
     for user in "${admins[@]}"; do
         [[ "$user" =~ ^[a-z_][a-z0-9_-]*[a-z0-9_]$ ]] || die "Identifiant administrateur invalide : $user"
-        case "$user" in admin|administrator|support|tech|user|test|cotcod)
+        case "$user" in root|admin|administrator|support|tech|user|test|cotcod)
             die "Compte interdit par le protocole : $user"
             ;;
         esac
@@ -63,6 +63,10 @@ users_apply() {
                 warn "Le prénom et le nom doivent produire des lettres latines pour appliquer la convention de compte CotCod."
                 continue
             fi
+            if ((${#first_norm} > 24)); then
+                warn "Le prénom est trop long pour générer un identifiant Linux conforme en cas de doublon (maximum 24 lettres après translittération)."
+                continue
+            fi
             base="${first_norm:0:1}${last_norm:0:8}"
             display_names[$idx]="$first_name $last_name"
             bases[$idx]=$base
@@ -74,22 +78,39 @@ users_apply() {
 
     for idx in "${!admins[@]}"; do
         user=${admins[$idx]}
-        collision_count=0
-        for j in "${!bases[@]}"; do [[ "${bases[$j]}" != "${bases[$idx]}" ]] || collision_count=$((collision_count + 1)); done
-        if ((collision_count == 1)) || [[ "$user" == "${bases[$idx]}" ]]; then
-            expected_id=${bases[$idx]}
-        else
-            expected_id="${first_norms[$idx]:0:2}${last_norms[$idx]:0:8}"
+        expected_id=${bases[$idx]}
+        duplicate=false
+        for ((j=0; j<idx; j++)); do
+            [[ "${bases[$j]}" == "${bases[$idx]}" ]] && duplicate=true
+        done
+        if [[ "$duplicate" == true ]]; then
+            prefix_length=2
+            while ((prefix_length <= ${#first_norms[$idx]})); do
+                expected_id="${first_norms[$idx]:0:prefix_length}${last_norms[$idx]:0:8}"
+                duplicate=false
+                for ((k=0; k<idx; k++)); do
+                    [[ "${expected_ids[$k]}" != "$expected_id" ]] || duplicate=true
+                done
+                [[ "$duplicate" == false ]] && break
+                prefix_length=$((prefix_length + 1))
+            done
+            [[ "$duplicate" == false ]] \
+                || die "Les identités ${display_names[$idx]} produisent le même identifiant malgré l'extension du prénom. Corrigez la liste des personnes autorisées ou demandez une validation technique avant de créer ce compte."
         fi
         while [[ "$user" != "$expected_id" ]]; do
-            warn "Convention de nommage : l'identifiant attendu pour ${display_names[$idx]} est $expected_id."
+            if [[ -n "$expected_id" ]]; then
+                warn "Convention de nommage : l'identifiant attendu pour ${display_names[$idx]} est $expected_id."
+            else
+                warn "Les noms saisis produisent un doublon impossible à résoudre automatiquement; renseignez un identifiant nominatif unique conforme à CotCod."
+            fi
             prompt_value corrected_id "Identifiant Linux à utiliser : "
             [[ "$corrected_id" =~ ^[a-z_][a-z0-9_-]*[a-z0-9_]$ ]] || { warn "Identifiant invalide."; continue; }
-            case "$corrected_id" in admin|administrator|support|tech|user|test|cotcod) warn "Compte interdit par le protocole."; continue ;; esac
+            case "$corrected_id" in root|admin|administrator|support|tech|user|test|cotcod) warn "Compte interdit par le protocole."; continue ;; esac
             for j in "${!admins[@]}"; do [[ "$j" == "$idx" || "${admins[$j]}" != "$corrected_id" ]] || die "L'identifiant $corrected_id est déjà utilisé dans la liste."; done
             admins[$idx]=$corrected_id
             user=$corrected_id
         done
+        expected_ids[$idx]=$user
     done
 
     local existing_record existing_uid existing_home

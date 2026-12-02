@@ -19,6 +19,13 @@ validate_state_dir() {
 
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 
+cotcod_nonessential_server_packages() {
+    local pattern
+    pattern='^(task-.*desktop|ubuntu-desktop($|-)|gnome-shell($|-)|gnome-session($|-)|kde-plasma-desktop($|-)|plasma-desktop($|-)|xfce4($|-)|xubuntu-desktop($|-)|lubuntu-desktop($|-)|cups($|-)|cups-daemon($|-)|cups-browsed($|-)|samba($|-)|smbd($|-)|nmbd($|-)|apache2($|-)|nginx($|-)|lighttpd($|-)|caddy($|-)|haproxy($|-)|varnish($|-)|mysql-server($|-)|mariadb-server($|-)|postgresql-[0-9]+($|-)|redis-server($|-)|mongodb-server($|-)|mongodb-org-server($|-)|elasticsearch($|-)|opensearch($|-)|memcached($|-)|rabbitmq-server($|-)|clickhouse-server($|-)|influxdb($|-)|postfix($|-)|exim4($|-)|dovecot($|-)|courier-.*|docker($|-)|containerd($|-)|podman($|-)|kubelet($|-)|kubeadm($|-)|kubectl($|-)|lxd($|-)|incus($|-)|prometheus($|-)|grafana($|-)|telegraf($|-)|zabbix-.*|nagios-.*|icinga-.*|netdata($|-)|collectd($|-)|wireguard($|-)|openvpn($|-)|strongswan($|-)|tailscale($|-)|cockpit($|-)|webmin($|-)|restic($|-)|borgbackup($|-)|duplicity($|-)|bacula-.*|rsnapshot($|-)|plexmediaserver($|-)|jellyfin($|-)|minidlna($|-)|mediatomb($|-))'
+    dpkg-query -W -f='${binary:Package} ${db:Status-Status}\n' 2>/dev/null \
+        | awk -v pattern="$pattern" '$2 == "installed" {name=$1; sub(/:.*/, "", name); if (name ~ pattern) print $1}'
+}
+
 set_system_path() {
     local dir
     for dir in /usr/local/sbin /usr/sbin /sbin; do
@@ -45,6 +52,10 @@ confirm_yes_no() {
 apt_repair_official_sources() {
     local helper="${SCRIPT_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}/lib/apt-sources.py"
     [[ -f "$helper" ]] || { warn "Le module de vérification des dépôts APT est absent : $helper"; return 1; }
+    if ! command_exists python3; then
+        warn "Python 3 n'est pas encore installé; le contrôle automatique des miroirs APT sera repris après son installation."
+        return 0
+    fi
     log "Vérification des miroirs officiels Debian/Ubuntu configurés."
     python3 "$helper"
 }
@@ -105,10 +116,12 @@ dependency_package_for() {
         bash) printf bash ;;
         blkid|findmnt|lsblk|mount|runuser) printf util-linux ;;
         chage|passwd|useradd|usermod|chpasswd) printf passwd ;;
+        curl) printf curl ;;
         cat|chmod|chown|cp|cut|date|df|dirname|head|install|mkdir|mktemp|mv|nproc|numfmt|paste|rm|sha256sum|sha512sum|shuf|stat|timeout|tr|uname) printf coreutils ;;
         dpkg|dpkg-query) printf dpkg ;;
         fail2ban-client) printf fail2ban ;;
         find) printf findutils ;;
+        gpgv) printf gpgv ;;
         free|sysctl) printf procps ;;
         getent|iconv|locale) printf libc-bin ;;
         google-authenticator) printf libpam-google-authenticator ;;
@@ -137,11 +150,29 @@ dependency_package_for() {
 
 install_dependency_packages() {
     local -a packages=("$@")
+    local package
+    local -a remaining_packages=()
     ((${#packages[@]})) || return 0
 
     printf 'Dépendances manquantes : %s\n' "${packages[*]}"
     confirm_yes_no "Les installer maintenant avant de commencer le parcours ?" \
         || die "Installation des dépendances annulée; le parcours n'a pas commencé."
+
+    # The source-repair helper itself needs Python. On minimal Ubuntu installs,
+    # bootstrap Python from the already configured main repository first so the
+    # helper can enable Universe before installing packages such as Fail2Ban.
+    if ! command_exists python3; then
+        for package in "${packages[@]}"; do
+            [[ "$package" == python3 ]] || remaining_packages+=("$package")
+        done
+        log "Python 3 manque; installation initiale depuis les dépôts configurés pour activer ensuite la réparation automatique des sources."
+        apt_update_strict || die "Échec de l'actualisation APT; Python 3 n'a pas été installé."
+        apt_run_logged "l'installation initiale de Python 3" apt-get install -y --no-install-recommends python3 \
+            || die "Impossible d'installer Python 3 depuis les dépôts configurés; aucune autre dépendance n'a été installée."
+        command_exists python3 || die "Python 3 reste absent après sa tentative d'installation; les sources APT ne peuvent pas être réparées automatiquement."
+        packages=("${remaining_packages[@]}")
+    fi
+    ((${#packages[@]})) || return 0
 
     log "Actualisation des index APT avant l'installation des dépendances."
     apt_update_strict || die "Échec de l'actualisation APT; les dépendances n'ont pas été installées."
@@ -160,7 +191,7 @@ ensure_required_commands() {
     source /etc/os-release
     distro=${ID:-unknown}
     required_commands=(
-        adduser apt apt-get awk bash blkid cat chage chmod chown cp cut date df dirname dpkg dpkg-query
+        adduser apt apt-get awk bash blkid cat chage chmod chown cp curl cut date df dirname dpkg dpkg-query gpgv
         fail2ban-client find findmnt free getent google-authenticator grep head hostname
         hostnamectl iconv id install ip jq journalctl locale locale-gen localectl lsblk mount mktemp
         mkdir mv nproc numfmt passwd paste python3 rm runuser sed shuf ss sshd ssh-keygen stat sudo tr
@@ -182,6 +213,33 @@ ensure_required_commands() {
         missing_packages+=("$package")
     done
 
+    # Fail2Ban's required systemd backend has no fallback when the Python
+    # systemd journal bindings are absent. Install these even though they are
+    # not exposed as a standalone command.
+    if command_exists python3 && ! python3 -c 'import systemd.journal' >/dev/null 2>&1; then
+        if [[ -z "${package_seen[python3-systemd]:-}" ]]; then
+            package_seen[python3-systemd]=1
+            missing_packages+=(python3-systemd)
+        fi
+    fi
+    if ! dpkg-query -W -f='${db:Status-Status}' python3-yaml 2>/dev/null | grep -qx installed; then
+        if [[ -z "${package_seen[python3-yaml]:-}" ]]; then
+            package_seen[python3-yaml]=1
+            missing_packages+=(python3-yaml)
+        fi
+    fi
+    case "$distro" in
+        debian) package=debian-keyring ;;
+        ubuntu) package=ubuntu-keyring ;;
+        *) package= ;;
+    esac
+    if [[ -n "$package" ]] && ! dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed; then
+        if [[ -z "${package_seen[$package]:-}" ]]; then
+            package_seen[$package]=1
+            missing_packages+=("$package")
+        fi
+    fi
+
     if ((${#missing_packages[@]})); then
         install_dependency_packages "${missing_packages[@]}"
     fi
@@ -190,6 +248,14 @@ ensure_required_commands() {
         command_exists "$command" \
             || die "La commande requise '$command' reste absente après l'installation de ses dépendances."
     done
+    python3 -c 'import systemd.journal' >/dev/null 2>&1 \
+        || die "Le module Python systemd.journal (paquet python3-systemd) reste indisponible après l'installation; Fail2Ban ne peut pas utiliser journald."
+    python3 -c 'import yaml' >/dev/null 2>&1 \
+        || die "Le module Python yaml (paquet python3-yaml) reste indisponible après l'installation; Netplan ne peut pas être configuré sans ambiguïté."
+    case "$distro" in
+        debian) [[ -r /usr/share/keyrings/debian-role-keys.gpg || -r /usr/share/keyrings/debian-role-keys.pgp ]] || die "Le trousseau Debian de validation des images est absent après installation de debian-keyring." ;;
+        ubuntu) [[ -r /usr/share/keyrings/ubuntu-archive-keyring.gpg ]] || die "Le trousseau Ubuntu de validation des images est absent après installation de ubuntu-keyring." ;;
+    esac
     log "Toutes les commandes requises sont disponibles avant le début du parcours."
 }
 

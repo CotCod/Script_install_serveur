@@ -27,9 +27,9 @@ network_inspect() {
 }
 
 network_configure() {
-    local session_id=$1 route interface detected_ip detected_prefix gateway ip prefix choice connectivity_output
+    local session_id=$1 route route_count interface detected_ip detected_prefix gateway ip prefix choice connectivity_output
     local os network_kind config_path archive backup_dir rollback_unit config_content current_ip netmask
-    local iface_match config_files iface_count network_state alternative_pkg
+    local iface_match config_files iface_count network_state alternative_pkg netplan_device_id
     local -a alternative_ntp=()
     state_require_confirmed preparation
     [[ "$(jq -r '.steps.storage.status // ""' "$STATE_FILE")" == succeeded ]] \
@@ -52,6 +52,9 @@ network_configure() {
     require_command tar
 
     route=$(ip -4 route show default | head -n1)
+    route_count=$(ip -4 route show default | awk 'NF {count++} END {print count+0}')
+    ((route_count <= 1)) \
+        || die "Plusieurs routes IPv4 par défaut sont actives; déterminez la route à conserver avant de configurer l'adresse statique."
     interface=$(awk '{for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}' <<< "$route")
     gateway=$(awk '{for (i=1;i<=NF;i++) if ($i=="via") {print $(i+1); exit}}' <<< "$route")
     detected_ip=$(jq -r '.preparation.ip_address // ""' "$STATE_FILE")
@@ -96,6 +99,8 @@ PY
     case "${ID:-}" in
         ubuntu)
             command_exists netplan || die "Netplan est absent; configurez le réseau manuellement."
+            python3 -c 'import yaml' >/dev/null 2>&1 \
+                || die "Le module python3-yaml est absent; il est requis pour remplacer proprement les adresses et DNS Netplan existants."
             network_kind=netplan
             config_path=/etc/netplan/99-cotcod.yaml
             config_content=$(cat <<EOF
@@ -204,6 +209,27 @@ EOF
         /bin/bash "$SCRIPT_DIR/lib/rollback-network.sh" "$archive" "$network_kind" "$interface" || true
         state_update '.steps.network.configuration = "not_started"'
         die "Impossible de programmer le retour arrière; la configuration précédente a été restaurée."
+    fi
+
+    if [[ "$network_kind" == netplan ]]; then
+        if ! netplan_device_id=$(python3 "$SCRIPT_DIR/lib/netplan-static-ip.py" / "$interface"); then
+            /bin/bash "$SCRIPT_DIR/lib/rollback-network.sh" "$archive" "$network_kind" "$interface" || true
+            die "Impossible de remplacer proprement les réglages Netplan existants de $interface; la sauvegarde a été restaurée."
+        fi
+        config_content=$(cat <<EOF
+network:
+  version: 2
+  ethernets:
+    $netplan_device_id:
+      dhcp4: false
+      addresses: [$ip/$prefix]
+      routes:
+        - to: default
+          via: $gateway
+      nameservers:
+        addresses: [1.1.1.1, 1.0.0.1]
+EOF
+)
     fi
 
     if [[ "$network_kind" == ifupdown && "$config_path" == /etc/network/interfaces.d/* ]] \

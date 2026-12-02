@@ -15,7 +15,8 @@ state_init() {
             base_installation:{status:"not_started"}, storage:{status:"not_started"},
             network:{status:"not_started"}, users:{status:"not_started"},
             ssh:{status:"not_started"}, mfa:{status:"not_started"},
-            firewall:{status:"not_started"}, fail2ban:{status:"not_started"},
+            firewall:{status:"not_started"}, firewall_access_test:{status:"not_started"},
+            fail2ban:{status:"not_started"}, fail2ban_test:{status:"not_started"},
             sysctl:{status:"not_started"}, apparmor:{status:"not_started"},
             final_audit:{status:"not_started"}}, report:{}, non_conformities:[]}' > "$STATE_FILE"
     chmod 600 "$STATE_FILE"

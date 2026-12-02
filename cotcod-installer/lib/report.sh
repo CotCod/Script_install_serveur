@@ -2,7 +2,7 @@
 
 generate_session_report() {
     local session_id=$1 final_status report_path technician company contact reference
-    local start_date end_date date_input infrastructure provider receiver receiver_role observations guide_path
+    local start_date end_date date_input infrastructure provider receiver receiver_role observations corrected_anomalies guide_path
     final_status=$(jq -r '.steps.final_audit.status // "not_started"' "$STATE_FILE")
     if [[ "$final_status" == succeeded ]] && jq -e '.report.general == null' "$STATE_FILE" >/dev/null; then
         prompt_text technician "Nom du technicien : "
@@ -33,6 +33,11 @@ generate_session_report() {
             --arg technician "$technician" --arg start "$start_date" --arg end "$end_date" \
             --arg infrastructure "$infrastructure" --arg provider "$provider" \
             --arg receiver "$receiver" --arg role "$receiver_role" --arg observations "$observations"
+    fi
+
+    if [[ "$final_status" == succeeded ]] && jq -e '.report.final_audit.corrected_anomalies == null' "$STATE_FILE" >/dev/null; then
+        prompt_text corrected_anomalies "Anomalies corrigées durant le contrôle final (saisir 'aucune' si aucune) : "
+        state_update '.report.final_audit.corrected_anomalies = $anomalies' --arg anomalies "$corrected_anomalies"
     fi
 
     require_command python3

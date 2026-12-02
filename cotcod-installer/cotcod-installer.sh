@@ -27,7 +27,7 @@ Sans option, lance l’assistant complet. Relancez la même commande après un
 redémarrage demandé; l’assistant reprend automatiquement la session en cours.
 
 Options:
-  --check-only          Run non-invasive prerequisite checks only
+  --check-only          Vérifier les prérequis et installer ceux qui manquent
   --prepare             Collecter et enregistrer les informations de préparation
   --show-preparation    Afficher les informations et étapes préparées
   --confirm-preparation Confirmer la revue de la préparation (aucune action système)

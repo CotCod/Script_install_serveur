@@ -21,7 +21,7 @@ BACKUP_ROOT = Path(
     os.environ.get("COTCOD_APT_BACKUP_DIR", "/var/lib/cotcod-installer/apt-source-backups")
 )
 OS_RELEASE = Path(os.environ.get("COTCOD_OS_RELEASE", "/etc/os-release"))
-DEBIAN_HOST = re.compile(r"^(?:deb|security|ftp(?:\.[a-z0-9-]+){1,2})\.debian\.org$", re.I)
+DEBIAN_HOST = re.compile(r"^(?:deb|security|ftp(?:\.[a-z0-9-]+)?)\.debian\.org$", re.I)
 UBUNTU_HOST = re.compile(
     r"^(?:archive|security|ports)\.ubuntu\.com$|^[a-z0-9-]+\.(?:archive|ports)\.ubuntu\.com$",
     re.I,
@@ -114,6 +114,50 @@ def replace_host(uri: str, host: str) -> str | None:
     return urllib.parse.urlunsplit((parsed.scheme or "https", netloc, path, parsed.query, parsed.fragment))
 
 
+def append_component(value: str, component: str) -> str:
+    """Append a source component before any inline comment, preserving line endings."""
+    newline = "\r\n" if value.endswith("\r\n") else "\n" if value.endswith("\n") else ""
+    body = value[: -len(newline)] if newline else value
+    content, marker, comment = body.partition("#")
+    if component.lower() not in {item.lower() for item in content.split()}:
+        content += ("" if content.endswith((" ", "\t")) else " ") + component
+    if marker and content and not content.endswith((" ", "\t")):
+        content += " "
+    return content + (marker + comment if marker else "") + newline
+
+
+def rewrite_legacy(text: str, distro: str, arch: str) -> tuple[str, bool]:
+    changed = False
+    output: list[str] = []
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        match = LEGACY_ENTRY.match(body)
+        if not match:
+            output.append(line)
+            continue
+        uri = match.group("uri")
+        tail = match.group("tail")
+        host = urllib.parse.urlsplit(uri).hostname or ""
+        if distro == "ubuntu" and distro_for_host(host, distro):
+            updated_tail = append_component(tail, "universe")
+            if updated_tail != tail:
+                tail = updated_tail
+                changed = True
+        replacement = choose_uri(uri, [match.group("suite")], distro, arch)
+        if replacement != uri:
+            uri = replacement
+            changed = True
+        output.append(
+            match.group("prefix")
+            + uri
+            + match.group("space")
+            + match.group("suite")
+            + tail
+            + line[len(body) :]
+        )
+    return "".join(output), changed
+
+
 def choose_uri(uri: str, suites: list[str], distro: str, arch: str) -> str:
     parsed = urllib.parse.urlsplit(uri)
     host = parsed.hostname or ""
@@ -128,30 +172,6 @@ def choose_uri(uri: str, suites: list[str], distro: str, arch: str) -> str:
             return replacement
     print(f"AVERTISSEMENT : aucun miroir officiel vérifié pour {uri}; entrée conservée.")
     return uri
-
-
-def rewrite_legacy(text: str, distro: str, arch: str) -> tuple[str, bool]:
-    changed = False
-    output: list[str] = []
-    for line in text.splitlines(keepends=True):
-        match = LEGACY_ENTRY.match(line.rstrip("\r\n"))
-        if not match:
-            output.append(line)
-            continue
-        uri = match.group("uri")
-        replacement = choose_uri(uri, [match.group("suite")], distro, arch)
-        if replacement != uri:
-            changed = True
-            line = (
-                match.group("prefix")
-                + replacement
-                + match.group("space")
-                + match.group("suite")
-                + match.group("tail")
-                + line[len(line.rstrip("\r\n")) :]
-            )
-        output.append(line)
-    return "".join(output), changed
 
 
 def rewrite_deb822(text: str, distro: str, arch: str) -> tuple[str, bool]:
@@ -173,12 +193,58 @@ def rewrite_deb822(text: str, distro: str, arch: str) -> tuple[str, bool]:
                 current_field = item.partition(":")[0].lower()
                 if current_field == "suites":
                     suites.extend(item.partition(":")[2].split())
-        result: list[str] = []
-        in_uris = False
+        result: list[str] = list(lines)
+        uris: list[str] = []
+        current_field = ""
         for item in lines:
+            if item[:1].isspace():
+                if current_field == "uris":
+                    uris.extend(item.split())
+            else:
+                current_field = item.partition(":")[0].lower()
+                if current_field == "uris":
+                    uris.extend(item.partition(":")[2].split())
+
+        # Fail2Ban, console-data, and some other required Ubuntu packages are in
+        # Universe. Enable it only for source stanzas that contain exclusively
+        # official Ubuntu mirrors; never add a component to a third-party URI.
+        official_ubuntu_stanza = (
+            distro == "ubuntu"
+            and bool(uris)
+            and all(distro_for_host(urllib.parse.urlsplit(uri).hostname or "", distro) for uri in uris)
+        )
+        if official_ubuntu_stanza:
+            component_field = None
+            component_lines: list[int] = []
+            components: set[str] = set()
+            current_field = ""
+            for index, item in enumerate(result):
+                if item[:1].isspace():
+                    if current_field == "components":
+                        component_lines.append(index)
+                        components.update(item.partition("#")[0].split())
+                else:
+                    key, separator, value = item.partition(":")
+                    current_field = key.lower() if separator else ""
+                    if current_field == "components":
+                        component_field = index
+                        component_lines.append(index)
+                        components.update(value.partition("#")[0].split())
+            if "universe" not in {item.lower() for item in components}:
+                if component_field is None:
+                    result.append("Components: universe\n")
+                else:
+                    index = component_lines[-1]
+                    if index == component_field:
+                        key, _, value = result[index].partition(":")
+                        result[index] = key + ":" + append_component(value, "universe")
+                    else:
+                        result[index] = append_component(result[index], "universe")
+                changed = True
+
+        in_uris = False
+        for index, item in enumerate(result):
             if not item.strip():
-                in_uris = False
-                result.append(item)
                 continue
             if not item[:1].isspace():
                 key, separator, _ = item.partition(":")
@@ -192,7 +258,7 @@ def rewrite_deb822(text: str, distro: str, arch: str) -> tuple[str, bool]:
                     return replacement
 
                 item = re.sub(r"https?://[^\s]+", replace, item)
-            result.append(item)
+                result[index] = item
         return result
 
     for line in text.splitlines(keepends=True):
