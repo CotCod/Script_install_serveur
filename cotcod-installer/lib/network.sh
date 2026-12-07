@@ -56,19 +56,17 @@ network_configure() {
     ((route_count <= 1)) \
         || die "Plusieurs routes IPv4 par défaut sont actives; déterminez la route à conserver avant de configurer l'adresse statique."
     interface=$(awk '{for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}' <<< "$route")
+    [[ -n "$interface" ]] || die "La route IPv4 par défaut ne précise aucune interface réseau."
+    ip link show dev "$interface" >/dev/null 2>&1 \
+        || die "L'interface détectée par la route par défaut n'existe pas : $interface."
+    printf 'Interface réseau détectée automatiquement depuis la route par défaut : %s\n' "$interface"
     gateway=$(awk '{for (i=1;i<=NF;i++) if ($i=="via") {print $(i+1); exit}}' <<< "$route")
     detected_ip=$(jq -r '.preparation.ip_address // ""' "$STATE_FILE")
 
-    while :; do
-        read -r -p "Interface réseau [$interface] : " choice || die "Lecture interrompue."
-        interface=${choice:-$interface}
-        [[ "$interface" =~ ^[a-zA-Z0-9_.-]{1,15}$ ]] && break
-        warn "Nom d'interface invalide."
-    done
     current_ip=$(ip -4 -o address show dev "$interface" scope global 2>/dev/null | awk -v ip="$detected_ip" '{split($4,cidr,"/"); if (cidr[1] == ip) {print $4; found=1; exit} if (NR == 1) first=$4} END {if (NR && !found) print first}')
     detected_prefix=${current_ip#*/}
     while :; do
-        read -r -p "Adresse IPv4 statique [$detected_ip] : " choice || die "Lecture interrompue."
+        read -r -p "Adresse IPv4 statique, sans préfixe CIDR [$detected_ip] : " choice || die "Lecture interrompue."
         ip=${choice:-$detected_ip}
         valid_ipv4 "$ip" && break
         warn "Adresse IPv4 invalide."

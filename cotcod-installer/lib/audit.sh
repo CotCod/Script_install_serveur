@@ -10,7 +10,7 @@ audit_final() {
     local storage_target storage_actual_target storage_options storage_missing storage_justification storage_option
     local user group_list home_mode auth_file_mode shadow_policy forbidden_user home_owner key_owner sudo_check authorized_keys fail2ban_active apparmor_kernel journal_critical
     local fail2ban_ignore storage_uuid_violations human_accounts apparmor_loaded_count apparmor_enforce_count apparmor_complain_count storage_types_json
-    local human_account authorized listeners_json unexpected_listeners test_target retained_units_json test_step
+    local human_account authorized listeners_json unexpected_listeners test_target retained_units_json essential_units_json justification_required_units_json test_step
     local active_services_snapshot active_service_units retained_service_units
     local -a failures=()
     local -a admins
@@ -335,14 +335,35 @@ EOF
     failed_units=$(systemctl --failed --no-legend 2>/dev/null | awk 'NF {n++} END {print n+0}')
     [[ "$failed_units" == 0 ]] || failures+=("Unités systemd en échec : $failed_units")
     retained_units_json=$(jq -c '.steps.services_review.retained_units // empty' "$STATE_FILE")
+    essential_units_json=$(jq -c '.steps.services_review.essential_units // empty' "$STATE_FILE")
+    justification_required_units_json=$(jq -c '.steps.services_review.justification_required_units // empty' "$STATE_FILE")
     [[ "$retained_units_json" =~ ^\[ ]] \
         || failures+=("La liste JSON des services conservés après revue est absente ou invalide")
+    [[ "$essential_units_json" =~ ^\[ && "$justification_required_units_json" =~ ^\[ ]] \
+        || failures+=("La classification des services essentiels et à justifier est absente ou invalide")
     jq -e --argjson units "${retained_units_json:-[]}" \
+        --argjson essential "${essential_units_json:-[]}" \
+        --argjson required "${justification_required_units_json:-[]}" \
         '(.steps.services_review.retained_service_justifications // {}) as $reasons
-         | ($reasons | keys | sort) == ($units | sort)
-         and all($units[]; (($reasons[.] // "") | length) >= 20)' \
+         | ((($essential + $required) | sort) == ($units | sort))
+         and (($essential | unique | length) == ($essential | length))
+         and (($required | unique | length) == ($required | length))
+         and (($reasons | keys | sort) == ($required | sort))
+         and all($required[]; (($reasons[.] // "") | length) >= 20)' \
         "$STATE_FILE" >/dev/null 2>&1 \
-        || failures+=("Chaque service actif conservé doit avoir une justification nominative d'au moins 20 caractères")
+        || failures+=("La revue des services ne sépare pas correctement les services essentiels et ceux qui nécessitent une justification")
+    local classified_unit
+    while IFS= read -r classified_unit; do
+        [[ -n "$classified_unit" ]] || continue
+        cotcod_service_is_essential "$classified_unit" \
+            || failures+=("Service non essentiel classé sans justification : $classified_unit")
+    done < <(jq -r '.steps.services_review.essential_units[]? // empty' "$STATE_FILE")
+    while IFS= read -r classified_unit; do
+        [[ -n "$classified_unit" ]] || continue
+        if cotcod_service_is_essential "$classified_unit"; then
+            failures+=("Le service essentiel $classified_unit ne devrait pas demander de justification")
+        fi
+    done < <(jq -r '.steps.services_review.justification_required_units[]? // empty' "$STATE_FILE")
     active_services_snapshot=$(jq -r '.steps.services_review.active_services_after_review // ""' "$STATE_FILE")
     active_service_units=$(awk 'NF {print $1}' <<< "$active_services_snapshot" | sort)
     retained_service_units=$(jq -r '.steps.services_review.retained_units[]? // empty' "$STATE_FILE" | sort)

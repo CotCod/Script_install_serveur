@@ -73,10 +73,10 @@ Le parcours effectue, dans l’ordre :
 2. Inventaire puis mise à jour du système, installation des outils CotCod,
    configuration du hostname, de la locale française (`LANG=fr_FR.UTF-8`,
    `LANGUAGE=en_US:en`), du clavier et du fuseau horaire.
-3. Inventaire des services actifs et composants serveur détectés, puis saisie
-   distincte des services désactivés et justification d'au moins 20 caractères
-   pour chaque service actif conservé. Le rapport enregistre les unités et
-   leurs raisons séparément.
+3. Inventaire des services actifs et composants serveur détectés. Les services
+   Debian et CotCod reconnus comme essentiels sont conservés sans justification;
+   les autres services sont désactivés ou justifiés (20 caractères minimum).
+   Le rapport distingue les deux catégories.
 4. Inventaire des disques, UUID, systèmes de fichiers, types de supports et
    options; pour les partitions distinctes `/tmp`, `/var/tmp` et `/home`, le
    script vérifie les montages qui couvrent `/var`, `/var/log`, `/tmp`,
@@ -84,7 +84,8 @@ Le parcours effectue, dans l’ordre :
    `nodev,nosuid,noexec`, puis remonte et vérifie le système de fichiers. Les exceptions de partitionnement ou de
    compatibilité doivent être justifiées, le fichier `fstab` est sauvegardé,
    et `mount -a` est testé après les changements.
-5. Configuration réseau IPv4 statique et DNS Cloudflare exacts avec retour
+5. Détection automatique de l’interface via la route par défaut, puis
+   configuration réseau IPv4 statique et DNS Cloudflare exacts avec retour
    arrière programmé, tests `ping` vers la passerelle, 1.1.1.1 et google.com,
    puis test externe technicien. Les valeurs IPv4, route par défaut et DNS déjà
    déclarés dans Netplan sont remplacés proprement; les réglages Netplan

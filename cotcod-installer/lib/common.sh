@@ -19,6 +19,27 @@ validate_state_dir() {
 
 command_exists() { command -v "$1" >/dev/null 2>&1; }
 
+cotcod_service_is_essential() {
+    local unit=$1 virtualization
+    case "$unit" in
+        apparmor.service|console-setup.service|cron.service|dbus.service|fail2ban.service|ifupdown-pre.service|keyboard-setup.service|kmod-static-nodes.service|networking.service|NetworkManager.service|NetworkManager-wait-online.service|resolvconf.service|ssh.service|systemd-binfmt.service|systemd-fsck@*.service|systemd-journal-flush.service|systemd-journald.service|systemd-logind.service|systemd-modules-load.service|systemd-random-seed.service|systemd-remount-fs.service|systemd-sysctl.service|systemd-timesyncd.service|systemd-tmpfiles-setup*.service|systemd-udev*.service|systemd-user-sessions.service|systemd-networkd.service|systemd-networkd-wait-online.service|systemd-resolved.service|user-runtime-dir@*.service|user@*.service|ufw.service|wtmpdb-update-boot.service|getty@*.service|ifup@*.service)
+            return 0
+            ;;
+        blk-availability.service|lvm2-monitor.service)
+            dpkg-query -W -f='${db:Status-Status}' lvm2 2>/dev/null | grep -qx installed
+            return
+            ;;
+        open-vm-tools.service|vgauth.service)
+            virtualization=$(systemd-detect-virt 2>/dev/null || true)
+            [[ "$virtualization" == vmware ]]
+            return
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 cotcod_nonessential_server_packages() {
     local pattern
     pattern='^(task-.*desktop|ubuntu-desktop($|-)|gnome-shell($|-)|gnome-session($|-)|kde-plasma-desktop($|-)|plasma-desktop($|-)|xfce4($|-)|xubuntu-desktop($|-)|lubuntu-desktop($|-)|cups($|-)|cups-daemon($|-)|cups-browsed($|-)|samba($|-)|smbd($|-)|nmbd($|-)|apache2($|-)|nginx($|-)|lighttpd($|-)|caddy($|-)|haproxy($|-)|varnish($|-)|mysql-server($|-)|mariadb-server($|-)|postgresql-[0-9]+($|-)|redis-server($|-)|mongodb-server($|-)|mongodb-org-server($|-)|elasticsearch($|-)|opensearch($|-)|memcached($|-)|rabbitmq-server($|-)|clickhouse-server($|-)|influxdb($|-)|postfix($|-)|exim4($|-)|dovecot($|-)|courier-.*|docker($|-)|containerd($|-)|podman($|-)|kubelet($|-)|kubeadm($|-)|kubectl($|-)|lxd($|-)|incus($|-)|prometheus($|-)|grafana($|-)|telegraf($|-)|zabbix-.*|nagios-.*|icinga-.*|netdata($|-)|collectd($|-)|wireguard($|-)|openvpn($|-)|strongswan($|-)|tailscale($|-)|cockpit($|-)|webmin($|-)|restic($|-)|borgbackup($|-)|duplicity($|-)|bacula-.*|rsnapshot($|-)|plexmediaserver($|-)|jellyfin($|-)|minidlna($|-)|mediatomb($|-))'

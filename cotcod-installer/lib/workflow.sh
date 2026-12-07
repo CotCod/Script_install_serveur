@@ -186,10 +186,12 @@ run_installation_workflow() {
     fi
     if [[ "$(workflow_status services_review)" == succeeded ]] \
         && ! jq -e '[.steps.services_review.retained_units | type == "array",
+                     .steps.services_review.essential_units | type == "array",
+                     .steps.services_review.justification_required_units | type == "array",
                      .steps.services_review.retained_service_justifications | type == "object",
                      .steps.services_review.active_services_after_review | type == "string"] | all' \
             "$STATE_FILE" >/dev/null 2>&1; then
-        log "L'ancienne revue des services ne contient pas les justifications par unité; elle sera reprise pour compléter le rapport."
+        log "L'ancienne revue des services ne distingue pas les services essentiels de ceux à justifier; elle sera reprise."
         state_set_status services_review not_started
     fi
     workflow_attest services_review "Examinez les services actifs affichés; désactivez ceux qui ne sont pas nécessaires."

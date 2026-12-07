@@ -75,14 +75,22 @@ record_manual_step() {
             jq -e '.steps.base_installation.inventory.running_services != null' "$STATE_FILE" >/dev/null \
                 || die "L'inventaire des services actifs est absent; relancez --prepare-base."
             local running_services running_services_after
-            local service_input service_unit service_active service_enabled service_json retained_units_json retained_services_json service_reason
+            local service_input service_unit service_active service_enabled service_json retained_units_json retained_services_json service_reason essential_units_json justification_required_units_json
             local -a service_units=()
             local -a retained_units=()
+            local -a essential_units=()
+            local -a justification_required_units=()
             local -A service_seen=()
             running_services=$(systemctl list-units --type=service --state=active --no-legend --no-pager) \
                 || die "Impossible de relever les services actifs après installation."
             state_update '.steps.base_installation.inventory.running_services_after_install = $services | .report.system.running_services_after_install = $services' --arg services "$running_services"
             printf 'Services actifs après installation :\n%s\n' "$running_services"
+            printf '\nServices reconnus comme nécessaires au système ou au Setup CotCod (aucune justification requise) :\n'
+            while IFS= read -r service_unit; do
+                [[ -n "$service_unit" ]] || continue
+                cotcod_service_is_essential "$service_unit" && printf '  %s\n' "$service_unit"
+            done < <(awk 'NF {print $1}' <<< "$running_services")
+            printf 'Les autres services conservés devront être justifiés ou peuvent être désactivés après vérification.\n'
             prompt_text service_input "Unités de service inutiles à arrêter et désactiver (séparées par des espaces/virgules, ou aucun) : "
             [[ -n "$service_input" ]] || die "Indiquez les unités à désactiver, ou saisissez explicitement 'aucun'."
             if [[ "${service_input,,}" != aucun && "${service_input,,}" != none ]]; then
@@ -92,6 +100,8 @@ record_manual_step() {
                     [[ "$service_unit" =~ ^[A-Za-z0-9_.@:-]+$ ]] || die "Nom d'unité systemd invalide : $service_unit"
                     [[ -z "${service_seen[$service_unit]:-}" ]] || die "L'unité '$service_unit' apparaît plusieurs fois dans la liste."
                     service_seen[$service_unit]=1
+                    cotcod_service_is_essential "$service_unit" \
+                        && die "L'unité essentielle '$service_unit' ne peut pas être désactivée par cette étape."
                     case "$service_unit" in
                         ssh|ssh.service|sshd|sshd.service|ssh.socket|networking|networking.service|systemd-networkd|systemd-networkd.service|NetworkManager|NetworkManager.service|systemd-resolved|systemd-resolved.service|systemd-journald|systemd-journald.service|systemd-logind|systemd-logind.service|systemd-udevd|systemd-udevd.service|dbus|dbus.service|apparmor|apparmor.service|ufw|ufw.service|fail2ban|fail2ban.service|systemd-timesyncd|systemd-timesyncd.service)
                             die "L'unité essentielle '$service_unit' ne peut pas être désactivée par cette étape."
@@ -137,9 +147,14 @@ record_manual_step() {
             while IFS= read -r service_unit; do
                 [[ -n "$service_unit" ]] || continue
                 retained_units+=("$service_unit")
+                if cotcod_service_is_essential "$service_unit"; then
+                    essential_units+=("$service_unit")
+                else
+                    justification_required_units+=("$service_unit")
+                fi
             done < <(awk 'NF {print $1}' <<< "$running_services_after")
             retained_services_json='{}'
-            for service_unit in "${retained_units[@]}"; do
+            for service_unit in "${justification_required_units[@]}"; do
                 while :; do
                     prompt_text service_reason "Justification du maintien du service actif $service_unit (au moins 20 caractères) : "
                     [[ ${#service_reason} -ge 20 ]] && break
@@ -154,10 +169,21 @@ record_manual_step() {
             else
                 retained_units_json=$(printf '%s\n' "${retained_units[@]}" | jq -R . | jq -s .)
             fi
-            state_update '.steps.services_review.disabled_units = $units | .steps.services_review.retained_units = $retained_units | .steps.services_review.active_services_after_review = $active | .steps.services_review.retained_service_justifications = $reasons | .report.system.services_disabled = $units | .report.system.services_retained_justification = $reasons | .report.system.running_services_after_review = $active' \
+            if ((${#essential_units[@]})); then
+                essential_units_json=$(printf '%s\n' "${essential_units[@]}" | jq -R . | jq -s .)
+            else
+                essential_units_json='[]'
+            fi
+            if ((${#justification_required_units[@]})); then
+                justification_required_units_json=$(printf '%s\n' "${justification_required_units[@]}" | jq -R . | jq -s .)
+            else
+                justification_required_units_json='[]'
+            fi
+            state_update '.steps.services_review.disabled_units = $units | .steps.services_review.retained_units = $retained_units | .steps.services_review.essential_units = $essential | .steps.services_review.justification_required_units = $required | .steps.services_review.active_services_after_review = $active | .steps.services_review.retained_service_justifications = $reasons | .report.system.services_disabled = $units | .report.system.services_essential = $essential | .report.system.services_requiring_justification = $required | .report.system.services_retained_justification = $reasons | .report.system.running_services_after_review = $active' \
                 --argjson units "$service_json" --argjson retained_units "$retained_units_json" \
+                --argjson essential "$essential_units_json" --argjson required "$justification_required_units_json" \
                 --argjson reasons "$retained_services_json" --arg active "$running_services_after"
-            evidence="services_actifs_avant_revue=$running_services; services_arrêtés_désactivés=${service_units[*]:-aucun}; services_actifs_conservés_apres_revue=$running_services_after; justifications_par_unité=$retained_services_json"
+            evidence="services_actifs_avant_revue=$running_services; services_arrêtés_désactivés=${service_units[*]:-aucun}; services_actifs_conservés_apres_revue=$running_services_after; services_système_sans_justification=${essential_units[*]:-aucun}; justifications_par_unité=$retained_services_json"
             ;;
         base_reboot)
             [[ "$(jq -r '.steps.base_reboot.status // ""' "$STATE_FILE")" == required ]] || die "Aucun redémarrage initial n'est requis dans cette session."
