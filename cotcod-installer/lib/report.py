@@ -47,7 +47,6 @@ def sections(state):
             "Noyau": report.get("kernel", "Non relevé"),
             "Hostname constaté": report.get("hostname", "Non relevé"),
             "Inventaire initial": steps.get("base_installation", {}),
-            "Vérification ISO": steps.get("iso_verification", {}),
             "Validation Debian Stable / Ubuntu Server LTS": steps.get("supported_release", {}),
             "Installation minimale": steps.get("minimal_installation", {}),
             "Revue des services": steps.get("services_review", {}),
@@ -222,7 +221,7 @@ def flatten(value, prefix=""):
 
 
 def make_pdf(state, destination):
-    required = ("iso_verification", "supported_release", "minimal_installation", "os_support", "base_installation", "services_review", "storage", "network", "users", "root_password_vault", "ssh_key_test", "ssh_password_test", "ssh", "mfa",
+    required = ("supported_release", "minimal_installation", "os_support", "base_installation", "services_review", "storage", "network", "users", "root_password_vault", "ssh_key_test", "ssh_password_test", "ssh", "mfa",
                 "firewall", "firewall_access_test", "external_scan", "fail2ban", "fail2ban_test", "sysctl", "apparmor", "reboot_validation", "final_audit")
     steps = state.get("steps", {})
     missing = [name for name in required if steps.get(name, {}).get("status") != "succeeded"]

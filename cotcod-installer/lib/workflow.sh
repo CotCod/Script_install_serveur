@@ -158,7 +158,6 @@ run_installation_workflow() {
     printf 'L’assistant conserve sa progression. Après un redémarrage demandé, relancez simplement : sudo ./cotcod-installer.sh\n\n'
     preflight
 
-    workflow_attest iso_verification "Le script télécharge le manifeste officiel, vérifie sa signature GPG et affiche l'empreinte complète de la clé. Si l'ISO n'est pas présente sur le serveur, saisissez son nom exact et l'empreinte calculée sur le poste d'installation pour les comparer au manifeste signé."
     workflow_attest supported_release "Vérifiez la version détectée sur la page officielle Debian/Ubuntu et confirmez qu'elle est Stable ou Ubuntu Server LTS prise en charge."
     workflow_attest minimal_installation "Confirmez que l'installation initiale est minimale et n'inclut ni bureau, ni impression, ni multimédia, ni service métier."
 

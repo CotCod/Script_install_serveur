@@ -29,15 +29,6 @@ vérifie le bannissement, puis débannit l’adresse et confirme son retrait. Le
 protections sont appliquées après la validation du MFA, conformément à l’ordre
 du protocole.
 
-La vérification du média ISO et la validation du statut Stable/LTS sont aussi
-consignées au début du parcours. Le script télécharge le manifeste officiel et
-sa signature, vérifie la signature avec le trousseau Debian/Ubuntu installé et
-affiche l'empreinte complète de la clé signataire. Si une ISO est présente dans
-`/media`, `/mnt`, le dossier `Downloads` d’un compte ou le dossier courant, le
-script calcule son empreinte SHA-512 (Debian) ou SHA-256 (Ubuntu) et la compare
-au manifeste signé. Sinon, il compare l'empreinte calculée sur le poste
-technicien à la valeur extraite du même manifeste signé.
-
 Si l’assistant demande un redémarrage, redémarrez le serveur puis relancez la
 même commande. La dernière session inachevée est reprise automatiquement. Pour
 commencer volontairement une nouvelle session, utilisez :

@@ -10,7 +10,7 @@ state_init() {
           started_at:$now, updated_at:$now, status:"in_progress",
           host:{}, steps:{preparation:{status:"in_progress",confirmed:false},
             os_support:{status:"not_started"},
-            iso_verification:{status:"not_started"}, supported_release:{status:"not_started"},
+            supported_release:{status:"not_started"},
             minimal_installation:{status:"not_started"}, root_password_vault:{status:"not_started"},
             base_installation:{status:"not_started"}, storage:{status:"not_started"},
             network:{status:"not_started"}, users:{status:"not_started"},

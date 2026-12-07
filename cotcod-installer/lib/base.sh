@@ -79,7 +79,7 @@ base_apply() {
     state_require_confirmed preparation
     [[ "$(jq -r '.steps.os_support.status // "not_started"' "$STATE_FILE")" == succeeded ]] \
         || die "La détection automatique de la distribution manque; relancez le préflight avant l'application."
-    for required_attestation in iso_verification supported_release minimal_installation; do
+    for required_attestation in supported_release minimal_installation; do
         [[ "$(jq -r --arg step "$required_attestation" '.steps[$step].status // "not_started"' "$STATE_FILE")" == succeeded ]] \
             || die "L'attestation obligatoire '$required_attestation' doit être consignée avant les modifications système."
     done

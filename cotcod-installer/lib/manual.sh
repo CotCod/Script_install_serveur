@@ -8,11 +8,8 @@ fail2ban_jail_contains_ip() {
 }
 
 record_manual_step() {
-    local step=$1 label evidence="" required_step iso_source iso_algorithm iso_checksum iso_date expected_length iso_path calculated_checksum reference_checksum iso_default iso_candidate iso_index test_ip fail2ban_status_before fail2ban_status_after
-    local iso_filename signature_name signature_path manifest_path signer_output trusted_keyring temp_dir manifest_base iso_method verified_fingerprint
-    local -a iso_candidates=()
+    local step=$1 label evidence="" required_step test_ip fail2ban_status_before fail2ban_status_after
     case "$step" in
-        iso_verification) label="Vérification de la provenance, de l'empreinte de contrôle et de la date de l'image ISO (chapitre 3)" ;;
         supported_release) label="Validation que la distribution et sa version sont Debian Stable ou Ubuntu Server LTS" ;;
         os_support) label="Validation de l'adéquation du système détecté à la demande client" ;;
         minimal_installation) label="Validation de l'installation minimale : aucun bureau, impression ou service non nécessaire" ;;
@@ -36,121 +33,6 @@ record_manual_step() {
     esac
 
     case "$step" in
-        iso_verification)
-            local distro version arch
-            distro=$(jq -r '.host.distribution // "unknown"' "$STATE_FILE")
-            version=$(jq -r '.host.version // "unknown"' "$STATE_FILE")
-            arch=$(jq -r '.host.architecture // "amd64"' "$STATE_FILE")
-            if [[ "$distro" == debian ]]; then
-                iso_default="https://cdimage.debian.org/debian-cd/current/$arch/iso-cd/SHA512SUMS"
-                iso_algorithm=SHA-512
-                expected_length=128
-                signature_name=SHA512SUMS.sign
-                if [[ -r /usr/share/keyrings/debian-role-keys.pgp ]]; then
-                    trusted_keyring=/usr/share/keyrings/debian-role-keys.pgp
-                else
-                    trusted_keyring=/usr/share/keyrings/debian-role-keys.gpg
-                fi
-                [[ -r "$trusted_keyring" ]] || die "Trousseau Debian absent : installez debian-keyring avant de vérifier l'image."
-            elif [[ "$distro" == ubuntu ]]; then
-                iso_default="https://releases.ubuntu.com/$version/SHA256SUMS"
-                iso_algorithm=SHA-256
-                expected_length=64
-                signature_name=SHA256SUMS.gpg
-                trusted_keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
-                [[ -r "$trusted_keyring" ]] || die "Trousseau Ubuntu absent : installez ubuntu-keyring avant de vérifier l'image."
-            else
-                die "Vérification ISO automatique non prise en charge pour : $distro."
-            fi
-            printf 'Manifeste officiel signé suggéré pour %s %s (%s) : %s\n' "$distro" "$version" "$arch" "$iso_default"
-            read -r -p "URL HTTPS du manifeste signé (Entrée accepte la suggestion) [$iso_default] : " iso_source || die "Lecture interrompue."
-            iso_source=${iso_source:-$iso_default}
-            case "$distro" in
-                debian)
-                    [[ "$iso_source" =~ ^https://cdimage\.debian\.org/debian-cd/[A-Za-z0-9._/-]+/SHA512SUMS$ && "$iso_source" != *..* ]] \
-                        || die "Le manifeste Debian doit provenir de cdimage.debian.org et se terminer par /SHA512SUMS."
-                    ;;
-                ubuntu)
-                    [[ "$iso_source" =~ ^https://(releases|old-releases)\.ubuntu\.com/[A-Za-z0-9._-]+/SHA256SUMS$ ]] \
-                        || die "Le manifeste Ubuntu doit provenir de releases.ubuntu.com ou old-releases.ubuntu.com et se terminer par /SHA256SUMS."
-                    ;;
-            esac
-            manifest_base=${iso_source%/*}
-            temp_dir=$(mktemp -d /tmp/cotcod-iso-check.XXXXXX) || die "Impossible de créer un répertoire temporaire pour vérifier le manifeste."
-            manifest_path="$temp_dir/$(basename -- "$iso_source")"
-            signature_path="$temp_dir/$signature_name"
-            curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --tlsv1.2 "$iso_source" --output "$manifest_path" \
-                || { rm -rf -- "$temp_dir"; die "Impossible de télécharger le manifeste officiel."; }
-            curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --tlsv1.2 "$manifest_base/$signature_name" --output "$signature_path" \
-                || { rm -rf -- "$temp_dir"; die "Impossible de télécharger la signature officielle du manifeste."; }
-            signer_output=$(gpgv --status-fd=1 --keyring "$trusted_keyring" "$signature_path" "$manifest_path" 2>&1) \
-                || { rm -rf -- "$temp_dir"; printf '%s\n' "$signer_output" >&2; die "La signature du manifeste n'est pas valide avec le trousseau officiel installé."; }
-            verified_fingerprint=$(awk '/\[GNUPG:\] VALIDSIG / {print $3; exit}' <<< "$signer_output")
-            [[ "$verified_fingerprint" =~ ^[A-Fa-f0-9]{40,64}$ ]] \
-                || { rm -rf -- "$temp_dir"; die "La signature est annoncée valide, mais son empreinte complète n'a pas pu être extraite."; }
-            printf 'Signature validée avec le trousseau %s. Empreinte complète de la clé : %s\n' "$trusted_keyring" "$verified_fingerprint"
-            local nullglob_was_set=false
-            shopt -q nullglob && nullglob_was_set=true
-            shopt -s nullglob
-            iso_candidates=(/media/*/*.iso /mnt/*.iso /mnt/*/*.iso /home/*/Downloads/*.iso /root/Downloads/*.iso "$PWD"/*.iso)
-            [[ "$nullglob_was_set" == true ]] || shopt -u nullglob
-            iso_path=""
-            if ((${#iso_candidates[@]} == 1)); then
-                iso_path=${iso_candidates[0]}
-                printf 'ISO détectée : %s\n' "$iso_path"
-            elif ((${#iso_candidates[@]} > 1)); then
-                printf 'Plusieurs ISO détectées :\n'
-                for iso_index in "${!iso_candidates[@]}"; do printf '  %s) %s\n' "$((iso_index + 1))" "${iso_candidates[$iso_index]}"; done
-                while :; do
-                    prompt_value iso_index "Numéro de l’ISO à vérifier (0 pour contrôle sur le poste technicien) : "
-                    [[ "$iso_index" == 0 ]] && break
-                    if [[ "$iso_index" =~ ^[0-9]+$ ]] && ((iso_index >= 1 && iso_index <= ${#iso_candidates[@]})); then
-                        iso_path=${iso_candidates[$((iso_index - 1))]}
-                        break
-                    fi
-                    warn "Choisissez un numéro de la liste ou 0 pour le contrôle externe."
-                done
-            else
-                printf 'Aucune ISO trouvée sur le serveur; la comparaison utilisera l’empreinte calculée sur le poste technicien.\n'
-            fi
-            calculated_checksum=""
-            if [[ -n "$iso_path" ]]; then
-                [[ -f "$iso_path" && -r "$iso_path" ]] || die "Le fichier ISO indiqué est absent ou illisible : $iso_path"
-                iso_filename=${iso_path##*/}
-            fi
-            if [[ -z "$iso_filename" ]]; then
-                while :; do
-                    prompt_value iso_filename "Nom exact du fichier ISO vérifié sur le poste technicien : "
-                    [[ "$iso_filename" =~ ^[A-Za-z0-9._+-]+\.iso$ ]] && break
-                    warn "Saisissez le nom du fichier ISO complet, avec l'extension .iso."
-                done
-            fi
-            reference_checksum=$(awk -v filename="$iso_filename" 'NF >= 2 {name=$2; sub(/^\*/, "", name); if (name == filename) print $1}' "$manifest_path")
-            [[ "$reference_checksum" =~ ^[A-Fa-f0-9]+$ && ${#reference_checksum} -eq $expected_length ]] \
-                || { rm -rf -- "$temp_dir"; die "Aucune empreinte $iso_algorithm valide pour $iso_filename dans le manifeste signé."; }
-            if [[ -n "$iso_path" ]]; then
-                case "$iso_algorithm" in
-                    SHA-256) calculated_checksum=$(sha256sum -- "$iso_path" | awk '{print $1}') ;;
-                    SHA-512) calculated_checksum=$(sha512sum -- "$iso_path" | awk '{print $1}') ;;
-                esac
-                printf 'Empreinte calculée localement (%s) : %s\n' "$iso_algorithm" "$calculated_checksum"
-            else
-                while :; do
-                    prompt_text iso_checksum "Empreinte calculée sur le poste technicien ($expected_length caractères hexadécimaux) : "
-                    [[ "$iso_checksum" =~ ^[A-Fa-f0-9]+$ && ${#iso_checksum} -eq $expected_length ]] && break
-                    warn "$iso_algorithm doit contenir exactement $expected_length caractères hexadécimaux."
-                done
-                calculated_checksum=$iso_checksum
-                iso_method=poste_technicien
-            fi
-            [[ -z "$iso_path" ]] || iso_method=iso_locale
-            [[ "${calculated_checksum,,}" == "${reference_checksum,,}" ]] \
-                || { rm -rf -- "$temp_dir"; die "L’empreinte calculée de l’ISO ne correspond pas au manifeste officiel signé; n’utilisez pas cette image."; }
-            iso_checksum=$calculated_checksum
-            iso_date=$(TZ=Europe/Paris date +%F)
-            evidence="source=$iso_source; algorithme=$iso_algorithm; empreinte=$iso_checksum; manifeste signé validé avec $trusted_keyring; empreinte_clé=$verified_fingerprint; méthode=$iso_method; ISO=$iso_filename; vérifiée_le=$iso_date"
-            rm -rf -- "$temp_dir"
-            ;;
         supported_release|os_support)
             [[ -n "$(jq -r '.host.distribution // empty' "$STATE_FILE")" && -n "$(jq -r '.host.version // empty' "$STATE_FILE")" ]] \
                 || die "L'inventaire du système est absent."
@@ -376,12 +258,6 @@ record_manual_step() {
     state_record_manual_step "$step" "$evidence"
     if [[ "$step" == supported_release || "$step" == os_support ]]; then
         state_update '.steps.os_support.status = "succeeded" | .steps.supported_release.status = "succeeded" | .steps.supported_release.evidence = $evidence' --arg evidence "$evidence"
-    fi
-    if [[ "$step" == iso_verification ]]; then
-        state_update '.steps.iso_verification = {status:"succeeded", completion_type:"signature_and_checksum_verified", source:$source, algorithm:$algorithm, checksum:$checksum, reference_checksum:$reference, signature_verified:true, signer_fingerprint:$signer, keyring:$keyring, calculation_method:$method, iso_path:$iso_path, verified_at:$verified, evidence:$evidence, completed_at:$now}' \
-            --arg source "$iso_source" --arg algorithm "$iso_algorithm" --arg checksum "$iso_checksum" --arg reference "$reference_checksum" \
-            --arg signer "$verified_fingerprint" --arg keyring "$trusted_keyring" --arg method "$iso_method" \
-            --arg iso_path "${iso_path:-}" --arg verified "$iso_date" --arg evidence "$evidence"
     fi
     log "Étape manuelle '$step' consignée comme validée par le technicien."
 }

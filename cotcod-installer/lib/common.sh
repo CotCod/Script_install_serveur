@@ -296,7 +296,7 @@ preflight() {
     command_exists systemctl || die "Commande requise absente: systemctl"
 
     state_put_host "$distro" "$version" "$arch" "${PRETTY_NAME:-$distro}"
-    state_update '.steps.os_support = ((.steps.os_support // {}) + {status:(if .steps.os_support.status == "succeeded" then "succeeded" else "detected" end), completion_type:"automatic_detection", distribution:$distro, version:$version, architecture:$arch, detected_at:$now}) | .steps.iso_verification = ((.steps.iso_verification // {}) + {status:(.steps.iso_verification.status // "not_started"), media_on_server:false, detected_at:$now}) | .steps.supported_release = (.steps.supported_release // {status:"not_started"}) | .steps.minimal_installation = (.steps.minimal_installation // {status:"not_started"})' \
+    state_update '.steps.os_support = ((.steps.os_support // {}) + {status:(if .steps.os_support.status == "succeeded" then "succeeded" else "detected" end), completion_type:"automatic_detection", distribution:$distro, version:$version, architecture:$arch, detected_at:$now}) | .steps.supported_release = (.steps.supported_release // {status:"not_started"}) | .steps.minimal_installation = (.steps.minimal_installation // {status:"not_started"})' \
         --arg distro "$distro" --arg version "$version" --arg arch "$arch"
     log "Système détecté: ${PRETTY_NAME:-$distro} ($arch)"
     log "Préflight non invasif réussi."

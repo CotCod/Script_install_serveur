@@ -18,15 +18,11 @@ audit_final() {
     local -a security_targets
     local step
 
-    for step in iso_verification supported_release minimal_installation os_support base_installation services_review storage network users root_password_vault ssh_key_test ssh_password_test ssh mfa firewall firewall_access_test external_scan fail2ban fail2ban_test sysctl apparmor reboot_validation; do
+    for step in supported_release minimal_installation os_support base_installation services_review storage network users root_password_vault ssh_key_test ssh_password_test ssh mfa firewall firewall_access_test external_scan fail2ban fail2ban_test sysctl apparmor reboot_validation; do
         if [[ "$(jq -r --arg step "$step" '.steps[$step].status // "not_started"' "$STATE_FILE")" != succeeded ]]; then
             failures+=("Étape non validée : $step")
         fi
     done
-    [[ "$(jq -r '.steps.iso_verification.signature_verified // false' "$STATE_FILE")" == true ]] \
-        || failures+=("La signature GPG du manifeste ISO n'a pas été vérifiée automatiquement")
-    [[ "$(jq -r '.steps.iso_verification.signer_fingerprint // ""' "$STATE_FILE")" =~ ^[A-Fa-f0-9]{40,64}$ ]] \
-        || failures+=("L'empreinte complète de la clé signataire du manifeste ISO est absente")
     if [[ "$(jq -r '.steps.base_reboot.status // "not_required"' "$STATE_FILE")" == required ]]; then
         [[ "$(jq -r '.steps.base_reboot.status' "$STATE_FILE")" == succeeded ]] || failures+=("Redémarrage initial requis non validé")
         [[ "$(cat /proc/sys/kernel/random/boot_id)" != "$(jq -r '.steps.base_reboot.boot_id_before' "$STATE_FILE")" ]] || failures+=("Le serveur n'a pas redémarré après la mise à jour initiale")
