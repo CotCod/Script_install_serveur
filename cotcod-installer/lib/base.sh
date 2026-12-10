@@ -40,7 +40,7 @@ base_prepare() {
     require_command uname
 
     source /etc/os-release
-    packages=(vim curl wget sudo net-tools bash-completion htop unzip ufw fail2ban python3-systemd python3-yaml \
+    packages=(nano vim curl wget sudo net-tools bash-completion htop unzip ufw fail2ban python3-systemd python3-yaml \
         apparmor apparmor-utils apparmor-profiles rsync logrotate ca-certificates locales console-setup console-data)
     [[ "${ID:-}" != debian ]] || packages+=(resolvconf)
 
@@ -116,7 +116,7 @@ base_apply() {
     critical_packages_before=$(dpkg-query -W -f='${binary:Package} ${Version} ${db:Status-Status}\n' \
         'linux-image-*' systemd libc6 openssl 2>/dev/null | awk '$3 == "installed" {print $1 "=" $2}' | sort)
 
-    packages=(vim curl wget sudo net-tools bash-completion htop unzip ufw fail2ban python3-systemd python3-yaml \
+    packages=(nano vim curl wget sudo net-tools bash-completion htop unzip ufw fail2ban python3-systemd python3-yaml \
         apparmor apparmor-utils apparmor-profiles rsync logrotate ca-certificates locales console-setup console-data)
     source /etc/os-release
     [[ "${ID:-}" != debian ]] || packages+=(resolvconf)

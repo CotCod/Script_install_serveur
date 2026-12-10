@@ -18,8 +18,11 @@ L’assistant collecte les informations, affiche les valeurs détectées et guid
 les étapes dans l’ordre. Il s’arrête aux contrôles qui nécessitent une action du
 technicien : vérification des services, partitionnement, tests réseau et SSH,
 scan externe, test Fail2Ban et redémarrages. Pour SSH, l’assistant affiche les
-commandes de création/déploiement de clé et attend que chaque nouvelle connexion
-soit vérifiée avant de désactiver le mot de passe ou changer le port. Le test
+commandes Linux/macOS et Windows PowerShell de création/déploiement de clé; le
+poste technicien ne peut pas être détecté depuis le serveur. Le guide détaillé
+est dans [Connexion SSH technicien](docs/Connexion_SSH_technicien.md). L’assistant
+attend que chaque nouvelle connexion soit vérifiée avant de désactiver le mot de
+passe ou changer le port. Le test
 MFA impose ensuite clé ED25519 et TOTP sans réutiliser l’authentification PAM
 par mot de passe Unix. Le script arrête et désactive les unités de service
 inutiles que le technicien aura désignées, après confirmation, puis vérifie
@@ -45,7 +48,8 @@ Il choisit les paquets réseau selon la distribution détectée. Le socle inclut
 `python3-yaml`, utilisé pour retirer les adresses, routes et DNS Netplan IPv4
 qui se cumuleraient avec la configuration CotCod,
 `apparmor-profiles` pour fournir le profil SSH exigé par le protocole, et
-`console-data`, qui apporte les keymaps console dont le clavier US. La
+`console-data`, qui apporte les keymaps console dont le clavier US, ainsi que
+`nano` et `vim` comme éditeurs de texte. La
 distribution classe ce profil SSH comme expérimental : il sera placé en mode
 enforce conformément au protocole. Gardez un accès console disponible et testez
 une nouvelle connexion avant de terminer le parcours.
@@ -98,7 +102,13 @@ Le parcours effectue, dans l’ordre :
    désactivation du mot de passe et après le changement de port. Chaque compte
    est ensuite testé avec TOTP, puis après l'application d'UFW/AppArmor. Le compte root est refusé,
    seuls les administrateurs autorisés ont leurs clés dans `authorized_keys`,
-   et les permissions sont contrôlées. Si `ssh.socket` est actif, le parcours
+   et les permissions sont contrôlées. La configuration CotCod est écrite dans
+   `/etc/ssh/sshd_config.d/99-cotcod.conf` (elle n'apparaît donc pas forcément
+   dans `/etc/ssh/sshd_config`). Le port reste d'abord à 22 pour permettre les
+   tests de connexion par clé; le port personnalisé est choisi et appliqué
+   ensuite, après le test de la clé et la désactivation du mot de passe. À
+   chaque étape, l'assistant affiche le chemin du fichier et les valeurs
+   effectives lues par `sshd -T`. Si `ssh.socket` est actif, le parcours
    le désactive et utilise `ssh.service` pour que l’ancien port ne reste pas
    ouvert.
 8. Enrôlement TOTP avec anti-réutilisation et limitation des tentatives, puis
@@ -133,6 +143,19 @@ sudo ./cotcod-installer.sh --help
 
 Les mots de passe, secrets TOTP et codes de récupération ne sont pas
 enregistrés dans l’état JSON.
+
+Pour examiner SSH sur le serveur, utilisez :
+
+```bash
+sudo cat /etc/ssh/sshd_config.d/99-cotcod.conf
+sudo sshd -T | grep -E '^(port|permitrootlogin|pubkeyauthentication|passwordauthentication|kbdinteractiveauthentication|authenticationmethods) '
+sudo ss -ltnp | grep sshd
+```
+
+Le port personnalisé n'est présent qu'après que l'assistant a réussi le test
+des clés sur le port 22, désactivé l'authentification par mot de passe et
+appliqué le changement de port. Avant cette étape, le fichier doit indiquer
+`Port 22`.
 
 La syntaxe Bash et Python a été vérifiée statiquement. L’exécution complète et
 la génération réelle du PDF doivent être validées sur le serveur de test avant

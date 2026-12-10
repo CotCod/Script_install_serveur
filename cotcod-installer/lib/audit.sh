@@ -144,7 +144,7 @@ print("\n".join(sorted(addresses)))
     upgrades=$(apt list --upgradable 2>/dev/null | awk 'NR > 1 {print $1}')
     [[ -z "$upgrades" ]] || failures+=("Des paquets restent à mettre à jour")
     [[ ! -e /var/run/reboot-required ]] || failures+=("Redémarrage système en attente")
-    for package_name in vim curl wget sudo net-tools bash-completion htop unzip ufw fail2ban python3-systemd python3-yaml apparmor apparmor-utils apparmor-profiles rsync logrotate ca-certificates locales console-setup console-data; do
+    for package_name in nano vim curl wget sudo net-tools bash-completion htop unzip ufw fail2ban python3-systemd python3-yaml apparmor apparmor-utils apparmor-profiles rsync logrotate ca-certificates locales console-setup console-data; do
         dpkg-query -W -f='${db:Status-Status}' "$package_name" 2>/dev/null | grep -qx installed \
             || failures+=("Paquet CotCod absent : $package_name")
     done
@@ -461,7 +461,7 @@ EOF
     mounts_json=$(findmnt -rn -o TARGET,SOURCE,FSTYPE,OPTIONS 2>&1 || true)
     storage_json=$(df -h 2>&1 || true)
     components=
-    for package_name in openssh-server ufw fail2ban python3-systemd python3-yaml apparmor apparmor-profiles libpam-google-authenticator; do
+    for package_name in nano openssh-server ufw fail2ban python3-systemd python3-yaml apparmor apparmor-profiles libpam-google-authenticator; do
         package_version=$(dpkg-query -W -f='${Version}' "$package_name" 2>/dev/null || printf absent)
         components+="$package_name: $package_version"$'\n'
     done

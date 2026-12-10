@@ -13,6 +13,13 @@ ssh_validate_config() {
     sshd -t
 }
 
+ssh_print_effective_configuration() {
+    local config_file=$1 effective=$2
+    printf '\nConfiguration SSH CotCod enregistrée dans : %s\n' "$config_file"
+    printf 'Paramètres chargés par OpenSSH :\n'
+    awk '$1 ~ /^(port|permitrootlogin|pubkeyauthentication|passwordauthentication|kbdinteractiveauthentication|authenticationmethods|x11forwarding|allowtcpforwarding|allowagentforwarding|permittunnel)$/ { print "  " $0 }' <<< "$effective"
+}
+
 ssh_enable_initial_service() {
     if ssh_socket_activation_present; then
         systemctl enable ssh.socket || return 1
@@ -159,6 +166,7 @@ EOF
     [[ "$effective" == *$'permitrootlogin no'* && "$effective" == *$'pubkeyauthentication yes'* && "$effective" == *$'passwordauthentication yes'* ]] \
         && [[ "$(awk '$1 == "port" {print $2; exit}' <<< "$effective")" == 22 ]] \
         || { state_set_status ssh failed; die "La configuration effective ne respecte pas les paramètres SSH CotCod."; }
+    ssh_print_effective_configuration /etc/ssh/sshd_config.d/99-cotcod.conf "$effective"
     ssh_enable_initial_service || { state_set_status ssh failed; die "Impossible d'activer ou de recharger SSH au démarrage."; }
     if ssh_socket_activation_present; then
         systemctl is-active --quiet ssh.socket || { state_set_status ssh failed; die "Le socket SSH n'est pas actif après configuration."; }
@@ -170,7 +178,7 @@ EOF
 
     state_update '.steps.ssh = {status:"in_progress", initial_configuration:"succeeded", key_test:"pending", port_test:"pending", mfa_test:"pending", config_file:"/etc/ssh/sshd_config.d/99-cotcod.conf", activation_mode:$mode} | .report.ssh = {version:$version, config_file:"/etc/ssh/sshd_config.d/99-cotcod.conf", root_login:"no", pubkey_authentication:"yes", password_authentication:"yes (temporary)", activation_mode:$mode, configured_at:$now}' \
         --arg version "$(sshd -V 2>&1 | head -n1)" --arg mode "$activation_mode"
-    log "Configuration SSH initiale appliquée. Gardez cette session ouverte."
+    log "Configuration SSH initiale appliquée sur le port 22. Le port personnalisé sera configuré après les tests de clés. Gardez cette session ouverte."
     log "Déployez une clé ED25519 pour chaque administrateur, ouvrez une nouvelle session, puis consignez le test avec --record-manual ssh_key_test."
 }
 
@@ -215,6 +223,7 @@ ssh_harden() {
         || { write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_config"; state_set_status ssh failed; die "Les valeurs effectives de sshd ne correspondent pas au plan; la configuration précédente a été restaurée."; }
     ssh_reload_configuration || { write_config_file /etc/ssh/sshd_config.d/99-cotcod.conf "$old_config"; ssh_reload_configuration || true; state_set_status ssh failed; die "Le rechargement SSH a échoué; la configuration précédente a été restaurée."; }
     state_update '.steps.ssh.hardening = "succeeded" | .steps.ssh.status = "in_progress" | .report.ssh.password_authentication = "no" | .report.ssh.root_login = "no" | .report.ssh.public_key_authentication = "yes" | .report.ssh.configured_at = $now'
+    ssh_print_effective_configuration /etc/ssh/sshd_config.d/99-cotcod.conf "$effective"
     log "Authentification par mot de passe désactivée. Gardez la session actuelle ouverte."
     log "Testez une nouvelle connexion par clé sur le port 22 puis utilisez --record-manual ssh_password_test --session $session_id."
 }
@@ -277,6 +286,7 @@ ssh_change_port() {
         die "Le nouveau port n'est pas seul à l'écoute (activation par socket possible); configuration précédente restaurée."
     fi
     state_update '.steps.ssh.port_change = "succeeded" | .steps.ssh.port = $port | .steps.ssh.status = "in_progress" | .report.ssh.port = $port | .report.ssh.port_changed_at = $now' --arg port "$port"
+    ssh_print_effective_configuration /etc/ssh/sshd_config.d/99-cotcod.conf "$effective"
     log "SSH écoute désormais sur le port $port. Gardez la session actuelle ouverte."
     log "Testez une nouvelle connexion par clé sur ce port puis consignez --record-manual ssh."
 }

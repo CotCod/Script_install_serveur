@@ -139,17 +139,39 @@ workflow_attest_admin_connections() {
 }
 
 workflow_show_ssh_test_commands() {
-    local port=$1 admin ip
+    local port=$1 show_deployment=${2:-true} admin ip
+    local windows_public_key windows_private_key remote_install_command
     local -a admins
     ip=$(jq -r '.preparation.ip_address' "$STATE_FILE")
     mapfile -t admins < <(jq -r '.preparation.authorized_admins[]' "$STATE_FILE")
-    printf '\nDepuis le poste d’administration, préparez puis déployez une clé ED25519 :\n'
-    printf '  ssh-keygen -t ed25519 -a 100\n'
+    windows_public_key='$env:USERPROFILE\.ssh\id_ed25519.pub'
+    windows_private_key='$env:USERPROFILE\.ssh\id_ed25519'
+    remote_install_command='set -eu; umask 077; mkdir -p ~/.ssh; if ! grep -qxF "$(cat ~/cotcod-key.pub)" ~/.ssh/authorized_keys 2>/dev/null; then cat ~/cotcod-key.pub >> ~/.ssh/authorized_keys; fi; rm -f ~/cotcod-key.pub; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys'
+
+    printf '\nCommandes à exécuter sur le poste du technicien (le serveur ne peut pas détecter son système d’exploitation).\n'
+    if [[ "$show_deployment" == true ]]; then
+        printf '\nLinux / macOS — créer la clé seulement si elle n’existe pas, puis l’installer :\n'
+        printf '  test -f ~/.ssh/id_ed25519.pub || ssh-keygen -t ed25519 -a 100\n'
+        printf '  Le transfert demandera le mot de passe actuel du compte administrateur sur le serveur. Saisissez-le dans l’invite SSH.\n'
+        for admin in "${admins[@]}"; do
+            printf '  ssh-copy-id -o PreferredAuthentications=password -o PubkeyAuthentication=no -i ~/.ssh/id_ed25519.pub %s@%s\n' "$admin" "$ip"
+        done
+
+        printf '\nWindows 10/11 PowerShell — OpenSSH Client :\n'
+        printf '  Get-Command ssh, ssh-keygen, scp\n'
+        printf '  if (-not (Test-Path "%s")) { ssh-keygen -t ed25519 -a 100 }\n' "$windows_public_key"
+        printf '  scp et ssh demanderont le mot de passe actuel du compte administrateur dans leur invite.\n'
+        for admin in "${admins[@]}"; do
+            printf '  scp -o PreferredAuthentications=password -o PubkeyAuthentication=no -P %s "%s" %s@%s:cotcod-key.pub\n' "$port" "$windows_public_key" "$admin" "$ip"
+            printf "  ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -p %s %s@%s '%s'\n" "$port" "$admin" "$ip" "$remote_install_command"
+        done
+    fi
+
+    printf '\nOuvrez une nouvelle session de test par clé sur le port %s :\n' "$port"
     for admin in "${admins[@]}"; do
-        printf '  ssh-copy-id -i ~/.ssh/id_ed25519.pub %s@%s\n' "$admin" "$ip"
+        printf '  Linux/macOS: ssh -p %s -i ~/.ssh/id_ed25519 %s@%s\n' "$port" "$admin" "$ip"
+        printf '  Windows:    ssh -p %s -i "%s" %s@%s\n' "$port" "$windows_private_key" "$admin" "$ip"
     done
-    printf 'Ouvrez ensuite une nouvelle session de test sur le port %s :\n' "$port"
-    for admin in "${admins[@]}"; do printf '  ssh -p %s %s@%s\n' "$port" "$admin" "$ip"; done
 }
 
 run_installation_workflow() {
@@ -227,7 +249,7 @@ run_installation_workflow() {
         workflow_attest_admin_connections ssh_password_test 22 "par clé ED25519 après désactivation du mot de passe"
         if [[ "$(jq -r '.steps.ssh.port_change // "not_started"' "$STATE_FILE")" != succeeded ]]; then ssh_change_port "$session_id"; fi
         ssh_port=$(jq -r '.steps.ssh.port' "$STATE_FILE")
-        workflow_show_ssh_test_commands "$ssh_port"
+        workflow_show_ssh_test_commands "$ssh_port" false
         workflow_attest_admin_connections ssh "$ssh_port" "par clé ED25519 sur le port personnalisé"
     fi
     ssh_port=$(jq -r '.steps.ssh.port' "$STATE_FILE")
